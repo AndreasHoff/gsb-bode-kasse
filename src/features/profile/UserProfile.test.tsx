@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UserProfile from "./UserProfile";
@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   getTeamMock: vi.fn(),
   updateUserProfileMock: vi.fn(),
   createCombinedPaymentMock: vi.fn(),
+  getInterestChargesForUserMock: vi.fn(),
+  subscribeToPaymentsForUserMock: vi.fn(),
 }));
 
 vi.mock("../../lib/firestore", () => ({
@@ -18,6 +20,8 @@ vi.mock("../../lib/firestore", () => ({
   getTeam: mocks.getTeamMock,
   updateUserProfile: mocks.updateUserProfileMock,
   createCombinedPayment: mocks.createCombinedPaymentMock,
+  getInterestChargesForUser: mocks.getInterestChargesForUserMock,
+  subscribeToPaymentsForUser: mocks.subscribeToPaymentsForUserMock,
 }));
 
 const fineOne: Fine = {
@@ -88,6 +92,8 @@ describe("UserProfile payment flow", () => {
     });
     mocks.updateUserProfileMock.mockResolvedValue(undefined);
     mocks.createCombinedPaymentMock.mockResolvedValue(pendingPayment);
+    mocks.getInterestChargesForUserMock.mockResolvedValue([]);
+    mocks.subscribeToPaymentsForUserMock.mockReturnValue(vi.fn());
     // Spy on location.href setter instead of window.open (navigation changed to same-tab)
     vi.spyOn(window, "open").mockReturnValue(null);
     Object.defineProperty(window, "location", {
@@ -133,6 +139,7 @@ describe("UserProfile payment flow", () => {
         "user-1",
         50,
         "user-1",
+        [],
       );
     });
 
@@ -164,6 +171,7 @@ describe("UserProfile payment flow", () => {
         "user-1",
         75,
         "user-1",
+        [],
       );
     });
   });
@@ -176,5 +184,72 @@ describe("UserProfile payment flow", () => {
     expect(
       await screen.findByText(/Midlertidigt betalt: 75 kr\./i),
     ).toBeInTheDocument();
+  });
+
+  it("hides the claim button when an admin approves the payment while the profile is open", async () => {
+    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
+    renderProfile();
+    expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
+
+    const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
+    act(() => onPaymentChange()); // Initial snapshot
+    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "approved" }]);
+    act(() => onPaymentChange());
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("hides the claim button for a payment whose fine was deleted", async () => {
+    mocks.getFinesForUserMock.mockResolvedValue([fineTwo]);
+    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, fineIds: [fineOne.id], amount: 50 }]);
+
+    renderProfile();
+
+    await waitFor(() => {
+      expect(mocks.getPaymentsForUserMock).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("returns to the payment flow after denial and shows a claim only for a new payment", async () => {
+    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
+    renderProfile();
+    expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
+
+    const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
+    act(() => onPaymentChange()); // Initial snapshot
+    mocks.getPaymentsForUserMock.mockResolvedValue([unpaidPayment]);
+    act(() => onPaymentChange());
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Betal alle udestående bøder via MobilePay/i })).toBeEnabled();
+    });
+
+    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, id: "new-payment" }]);
+    act(() => onPaymentChange());
+    expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
+  });
+
+  it("logs whether a payment is awaiting admin approval when the profile loads and updates", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "claimed" }]);
+      renderProfile();
+      await waitFor(() => {
+        expect(log).toHaveBeenCalledWith("[user-profile] awaiting admin approval:", true);
+      });
+
+      const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
+      act(() => onPaymentChange()); // Initial snapshot
+      mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "approved" }]);
+      act(() => onPaymentChange());
+      await waitFor(() => {
+        expect(log).toHaveBeenCalledWith("[user-profile] awaiting admin approval:", false);
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 });

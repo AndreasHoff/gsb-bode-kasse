@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PersonalOverview from "./PersonalOverview";
@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getUsersMock: vi.fn(),
   createCombinedPaymentMock: vi.fn(),
   getInterestChargesForUserMock: vi.fn(),
+  subscribeToPaymentsForUserMock: vi.fn(),
 }));
 
 vi.mock("../../lib/firestore", () => ({
@@ -23,6 +24,7 @@ vi.mock("../../lib/firestore", () => ({
   getUsers: mocks.getUsersMock,
   createCombinedPayment: mocks.createCombinedPaymentMock,
   getInterestChargesForUser: mocks.getInterestChargesForUserMock,
+  subscribeToPaymentsForUser: mocks.subscribeToPaymentsForUserMock,
 }));
 
 // Suppress MobilePay deep-link navigation in tests
@@ -65,6 +67,7 @@ const unpaidPayment: Payment = {
 };
 
 function setupDefaultMocks(withMobilePay = false) {
+  mocks.subscribeToPaymentsForUserMock.mockReturnValue(vi.fn());
   mocks.getActiveSeasonMock.mockResolvedValue(activeSeason);
   mocks.getFinesForUserMock.mockResolvedValue([baseFine]);
   mocks.getPaymentsForUserMock.mockResolvedValue([unpaidPayment]);
@@ -83,6 +86,23 @@ describe("PersonalOverview", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setupDefaultMocks();
+  });
+
+  it("refreshes a pending claim when an admin approves the payment", async () => {
+    const pending = { ...unpaidPayment, status: "pending" as const };
+    mocks.getPaymentsForUserMock.mockResolvedValue([pending]);
+    render(<PersonalOverview teamId="team-1" userId="user-1" />);
+    expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
+
+    const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
+    act(() => onPaymentChange()); // Initial snapshot
+    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pending, status: "approved" }]);
+    act(() => onPaymentChange());
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Betalte bøder" })).toBeInTheDocument();
+    });
   });
 
   it("renders the page title and stat cards", async () => {

@@ -1,4 +1,4 @@
-import { getDocs, getDoc, doc, setDoc, writeBatch, query, where } from "firebase/firestore";
+import { getDocs, getDoc, doc, setDoc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
 import { paymentsCol, paymentDoc, activityLogCol } from "./refs";
 import type { Payment, ActivityLog } from "../../types/domain";
@@ -6,6 +6,7 @@ import { getFine } from "./fines";
 import { getInterestCharge } from "./interest-charges";
 import { getActiveSeason } from "./seasons";
 import { updateUserSeasonBalance } from "./balances";
+import { getReconcilablePayments } from "../payment-status";
 
 /**
  * Helper to get fine IDs from a payment, handling backward compatibility.
@@ -57,6 +58,17 @@ export async function getPaymentsForUser(
   const q = query(paymentsCol(teamId), where("userId", "==", userId));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data());
+}
+
+/** Listen for status changes made by admins while the member keeps the page open. */
+export function subscribeToPaymentsForUser(
+  teamId: string,
+  userId: string,
+  onChange: () => void,
+  onError?: (error: Error) => void,
+): () => void {
+  const q = query(paymentsCol(teamId), where("userId", "==", userId));
+  return onSnapshot(q, () => onChange(), onError);
 }
 
 /**
@@ -430,14 +442,7 @@ export async function getApprovedPayments(teamId: string): Promise<Payment[]> {
  * Used for manual reconciliation workflow (F015).
  */
 export async function getPaymentsForReconciliation(teamId: string): Promise<Payment[]> {
-  const [unpaidSnap, disputedSnap] = await Promise.all([
-    getDocs(query(paymentsCol(teamId), where("status", "==", "unpaid"))),
-    getDocs(query(paymentsCol(teamId), where("status", "==", "disputed"))),
-  ]);
-  return [
-    ...unpaidSnap.docs.map((d) => d.data()),
-    ...disputedSnap.docs.map((d) => d.data()),
-  ];
+  return getReconcilablePayments(await getPayments(teamId));
 }
 
 /**

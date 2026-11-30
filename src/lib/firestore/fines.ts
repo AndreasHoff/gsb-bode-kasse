@@ -477,7 +477,7 @@ export async function removeMemberFromFine(
   }
 
   // Get payment for this user and fine
-  let payment: Payment | null = null;
+  let payments: Payment[] = [];
   
   // Try new fineIds format
   const q = query(
@@ -487,7 +487,7 @@ export async function removeMemberFromFine(
   );
   const snap = await getDocs(q);
   if (snap.docs.length > 0) {
-    payment = snap.docs[0].data();
+    payments = snap.docs.map((doc) => doc.data());
   } else {
     // Try legacy fineId format
     const qLegacy = query(
@@ -496,10 +496,16 @@ export async function removeMemberFromFine(
       where("fineId", "==", fineId),
     );
     const snapLegacy = await getDocs(qLegacy);
-    if (snapLegacy.docs.length > 0) {
-      payment = snapLegacy.docs[0].data();
-    }
+    payments = snapLegacy.docs.map((doc) => doc.data());
   }
+
+  // A fine can have both its original unpaid record and a newer combined payment.
+  // Use the payment that currently represents the fine's balance.
+  const payment = payments.find((candidate) => candidate.status === "approved")
+    ?? payments.find((candidate) => candidate.status === "claimed")
+    ?? payments.find((candidate) => candidate.status === "pending")
+    ?? payments.find((candidate) => candidate.status === "unpaid")
+    ?? payments[0];
 
   const batch = writeBatch(db);
 
@@ -542,10 +548,10 @@ export async function removeMemberFromFine(
   if (payment) {
     const delta =
       payment.status === "approved"
-        ? { approvedBalance: -payment.amount }
-        : payment.status === "pending"
-          ? { pendingBalance: -payment.amount }
-          : { outstandingBalance: -payment.amount }; // unpaid or disputed
+        ? { approvedBalance: -existing.amount }
+        : payment.status === "pending" || payment.status === "claimed"
+          ? { pendingBalance: -existing.amount }
+          : { outstandingBalance: -existing.amount }; // unpaid or disputed
 
     await updateUserSeasonBalance(
       userId,

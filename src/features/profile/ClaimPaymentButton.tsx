@@ -1,7 +1,7 @@
 // F032: Payment Claim Button
 // Component to display "Jeg har betalt" button for pending payments
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Payment } from "../../types/domain";
 import { claimPayment } from "../../lib/firestore/payments";
 import "./claim-payment.css";
@@ -23,6 +23,10 @@ export default function ClaimPaymentButton({
   const [error, setError] = useState<string | null>(null);
   const [showConfirmation, setShowConfirmation] = useState(false);
 
+  useEffect(() => {
+    setShowConfirmation(false);
+  }, [payment.id]);
+
   if (payment.status !== "pending" || payment.userId !== userId) {
     return null;
   }
@@ -35,11 +39,6 @@ export default function ClaimPaymentButton({
       await claimPayment(teamId, payment.id, userId);
       setShowConfirmation(true);
       onClaimed();
-
-      // Auto-hide confirmation after 5 seconds
-      setTimeout(() => {
-        setShowConfirmation(false);
-      }, 5000);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Ukendt fejl";
       setError(`Kunne ikke registrere betaling (${message}).`);

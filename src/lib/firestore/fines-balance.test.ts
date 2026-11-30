@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => {
     paymentsColMock: vi.fn((teamId: string) => ({ teamId })),
     activityLogColMock: vi.fn((teamId: string) => ({ teamId })),
     updateUserSeasonBalance: vi.fn(),
+    applySeasonDeltas: vi.fn(),
   };
 });
 
@@ -45,10 +46,11 @@ vi.mock("./refs", () => ({
 
 vi.mock("./balances", () => ({
   updateUserSeasonBalance: mocks.updateUserSeasonBalance,
+  applySeasonDeltas: mocks.applySeasonDeltas,
 }));
 
 // Import after mocks are set up
-import { softDeleteFine, restoreFine } from "./fines";
+import { softDeleteFine, restoreFine, removeMemberFromFine } from "./fines";
 
 const baseFine: Fine = {
   id: "fine-1",
@@ -65,6 +67,20 @@ const baseFine: Fine = {
 describe("Fine operations with balance tracking (F024)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("removes the fine amount from pending balance when an unpaid record also exists", async () => {
+    mocks.mockGetDoc.mockResolvedValueOnce({ exists: () => true, data: () => baseFine });
+    const unpaid: Payment = { id: "original", fineIds: [baseFine.id], userId: "user-1", amount: 150, status: "unpaid" };
+    const pending: Payment = { id: "attempt", fineIds: [baseFine.id], userId: "user-1", amount: 200, status: "pending" };
+    mocks.mockGetDocs.mockResolvedValueOnce({ docs: [{ data: () => unpaid }, { data: () => pending }] });
+
+    await removeMemberFromFine("team-1", baseFine.id, "user-1", "admin-1");
+
+    expect(mocks.updateUserSeasonBalance).toHaveBeenCalledWith(
+      "user-1", "team-1", "season-1", { pendingBalance: -150 },
+      "fine.memberRemoved", "admin-1", mocks.mockBatch,
+    );
   });
 
   describe("softDeleteFine", () => {
@@ -103,6 +119,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
 
       expect(mocks.mockBatch.commit).toHaveBeenCalledOnce();
@@ -144,6 +161,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -185,6 +203,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -224,6 +243,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -278,6 +298,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
 
       // User 2: pending → pending
@@ -289,6 +310,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.deleted",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
   });
@@ -335,6 +357,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
 
       expect(mocks.mockBatch.commit).toHaveBeenCalledOnce();
@@ -376,6 +399,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -417,6 +441,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -456,6 +481,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
 
@@ -512,6 +538,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
 
       // User 2: unpaid → outstanding
@@ -523,6 +550,7 @@ describe("Fine operations with balance tracking (F024)", () => {
         "fine.restored",
         "admin-1",
         mocks.mockBatch,
+        expect.any(Object),
       );
     });
   });

@@ -10,7 +10,8 @@ import {
 } from "../../lib/firestore";
 import { canDeleteFines, canDeleteInterestCharges, canAssignFines } from "../../lib/permissions";
 import { formatAmount, formatRelativeTime } from "../../lib/utils";
-import type { UserSeasonBalance, Fine, Payment, Role, InterestCharge } from "../../types/domain";
+import { getPaymentStatuses } from "../../lib/payment-status";
+import type { UserSeasonBalance, Fine, PaymentStatus, Role, InterestCharge } from "../../types/domain";
 import "../profile/profile.css";
 
 interface MemberProfileProps {
@@ -23,11 +24,11 @@ interface MemberProfileProps {
 }
 
 type FineWithPayment = Fine & {
-  paymentStatus: "unpaid" | "pending" | "approved" | "disputed";
+  paymentStatus: PaymentStatus;
 };
 
 type InterestChargeWithPayment = InterestCharge & {
-  paymentStatus: "unpaid" | "pending" | "approved" | "disputed";
+  paymentStatus: PaymentStatus;
 };
 
 type DeleteConfirmationType = "fine" | "interest";
@@ -95,31 +96,13 @@ export default function MemberProfile({
         (f) => f.seasonId === season.id && !f.deletedAt,
       );
 
-      // Build payment lookup for fines
-      const paymentByFineId = new Map<string, Payment>();
-      const paymentByInterestId = new Map<string, Payment>();
-      for (const payment of allPayments) {
-        if (payment.fineIds) {
-          for (const fid of payment.fineIds) {
-            paymentByFineId.set(fid, payment);
-          }
-        }
-        if (payment.fineId) {
-          paymentByFineId.set(payment.fineId, payment);
-        }
-        if (payment.interestChargeIds) {
-          for (const chargeId of payment.interestChargeIds) {
-            paymentByInterestId.set(chargeId, payment);
-          }
-        }
-      }
+      const paymentStatuses = getPaymentStatuses(allPayments);
 
       // Add payment status to fines
       const finesWithPayment: FineWithPayment[] = seasonFines.map((fine) => {
-        const payment = paymentByFineId.get(fine.id);
         return {
           ...fine,
-          paymentStatus: payment?.status || "unpaid",
+          paymentStatus: paymentStatuses.fines.get(fine.id) ?? "unpaid",
         };
       });
 
@@ -139,10 +122,9 @@ export default function MemberProfile({
       // Add payment status to interest charges
       const interestChargesWithPayment: InterestChargeWithPayment[] = seasonInterestCharges.map(
         (charge) => {
-          const payment = paymentByInterestId.get(charge.id);
           return {
             ...charge,
-            paymentStatus: payment?.status || "unpaid",
+            paymentStatus: paymentStatuses.interestCharges.get(charge.id) ?? "unpaid",
           };
         },
       );
@@ -289,6 +271,7 @@ export default function MemberProfile({
                       >
                         {fine.paymentStatus === "unpaid" && "Ubetalt"}
                         {fine.paymentStatus === "pending" && "Afventer"}
+                        {fine.paymentStatus === "claimed" && "Afventer godkendelse"}
                         {fine.paymentStatus === "approved" && "Godkendt"}
                         {fine.paymentStatus === "disputed" && "Afvist"}
                       </span>
@@ -392,6 +375,7 @@ export default function MemberProfile({
                       >
                         {charge.paymentStatus === "unpaid" && "Ubetalt"}
                         {charge.paymentStatus === "pending" && "Afventer"}
+                        {charge.paymentStatus === "claimed" && "Afventer godkendelse"}
                         {charge.paymentStatus === "approved" && "Godkendt"}
                         {charge.paymentStatus === "disputed" && "Afvist"}
                       </span>
@@ -455,6 +439,7 @@ export default function MemberProfile({
                           >
                             {charge.paymentStatus === "unpaid" && "Ubetalt"}
                             {charge.paymentStatus === "pending" && "Afventer"}
+                            {charge.paymentStatus === "claimed" && "Afventer godkendelse"}
                             {charge.paymentStatus === "approved" && "Godkendt"}
                             {charge.paymentStatus === "disputed" && "Afvist"}
                           </span>

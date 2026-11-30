@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Fine, Payment, PaymentStatus, User, InterestCharge } from "../../types/domain";
 import {
   getActiveSeason,
   getFinesForUser,
   getPaymentsForUser,
+  subscribeToPaymentsForUser,
   getTeam,
   getUsers,
   createCombinedPayment,
@@ -51,6 +52,7 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
 
   const [fineRows, setFineRows] = useState<FineWithPayment[]>([]);
   const [interestCharges, setInterestCharges] = useState<InterestChargeRow[]>([]);
+  const loadRequestId = useRef(0);
 
   // Storage key for persisting payment data across component lifecycle
   const paymentDataStorageKey = `gsb:pending-payment:${teamId}:${userId}`;
@@ -69,6 +71,7 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
   }
 
   const loadData = useCallback(async () => {
+    const requestId = ++loadRequestId.current;
     if (!teamId || !userId) {
       setFineRows([]);
       setInterestCharges([]);
@@ -88,6 +91,7 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
         getUsers(),
         getInterestChargesForUser(teamId, userId),
       ]);
+      if (requestId !== loadRequestId.current) return;
 
       const activeSeasonFines = season
         ? fines.filter((fine) => fine.seasonId === season.id)
@@ -149,16 +153,16 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
         .map((fine) => {
           const pendingPayment = pendingPaymentByFineId.get(fine.id);
           const approvedPayment = approvedPaymentByFineId.get(fine.id);
-          const payment = pendingPayment || approvedPayment || null;
+          const payment = approvedPayment || pendingPayment || null;
           const assignedByName = userById.get(fine.assignedBy)?.name ?? "Ukendt";
 
           let effectiveStatus: PaymentStatus = "unpaid";
-          if (pendingPayment?.status === "pending") {
+          if (approvedPayment) {
+            effectiveStatus = "approved";
+          } else if (pendingPayment?.status === "pending") {
             effectiveStatus = "pending";  // Payment created, awaiting member claim
           } else if (pendingPayment?.status === "claimed") {
             effectiveStatus = "claimed";   // Payment claimed, awaiting admin approval
-          } else if (approvedPayment) {
-            effectiveStatus = "approved";
           }
 
           return {
@@ -191,10 +195,11 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
       setInterestCharges(chargeRows);
       setMobilePayBoxUrl(isViewerMode ? null : (team?.mobilePayBoxUrl?.trim() || null));
     } catch (loadError) {
+      if (requestId !== loadRequestId.current) return;
       const message = loadError instanceof Error ? loadError.message : "Ukendt fejl";
       setError(`Kunne ikke hente dine bøder (${message}).`);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestId.current) setLoading(false);
     }
   }, [teamId, userId, isViewerMode]);
 
@@ -203,6 +208,18 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!teamId || !userId) return;
+    let initialized = false;
+    return subscribeToPaymentsForUser(teamId, userId, () => {
+      if (!initialized) {
+        initialized = true;
+        return;
+      }
+      void loadData();
+    });
+  }, [teamId, userId, loadData]);
 
   useEffect(() => {
     function refreshOnVisible(): void {
@@ -482,6 +499,7 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
                 <FineRowCard row={row} />
                 {row.payment && (
                   <ClaimPaymentButton
+                    key={row.payment.id}
                     teamId={teamId}
                     payment={row.payment}
                     userId={userId}

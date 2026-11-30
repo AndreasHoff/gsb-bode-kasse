@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCombinedPayment,
+  subscribeToPaymentsForUser,
   getFinesForUser,
   getPaymentsForUser,
   getTeam,
@@ -10,6 +11,8 @@ import {
 } from "../../lib/firestore";
 import { formatAmount } from "../../lib/utils";
 import ClaimPaymentButton from "./ClaimPaymentButton";
+import { getClaimablePendingPayment, getPaymentStatuses } from "../../lib/payment-status";
+import type { Payment } from "../../types/domain";
 // import InstallAppOption from "../pwa-install/InstallAppOption";
 import "./profile.css";
 
@@ -58,7 +61,7 @@ export default function UserProfile({
   const [claimedFineIds, setClaimedFineIds] = useState<Set<string>>(new Set());
   const [claimedInterestChargeIds, setClaimedInterestChargeIds] = useState<Set<string>>(new Set());
   const [isRegisteringPayment, setIsRegisteringPayment] = useState(false);
-  const [pendingPayment, setPendingPayment] = useState<any | null>(null);
+  const [pendingPayment, setPendingPayment] = useState<Payment | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -107,6 +110,11 @@ export default function UserProfile({
 
         if (!isActive) return;
 
+        const paymentStatuses = getPaymentStatuses(payments);
+        const awaitingAdminApproval = [...paymentStatuses.fines.values(), ...paymentStatuses.interestCharges.values()]
+          .some((status) => status === "claimed");
+        console.log("[user-profile] awaiting admin approval:", awaitingAdminApproval);
+
         const pendingFineIds = new Set<string>();
         const claimedFineIds = new Set<string>();
         const approvedFineIds = new Set<string>();
@@ -114,14 +122,9 @@ export default function UserProfile({
         const claimedInterestChargeIds = new Set<string>();
         const approvedInterestChargeIds = new Set<string>();
 
-        let firstPendingPayment: any = null;
-
         for (const p of payments) {
           const fineIds = getFineIdsFromPayment(p);
           if (p.status === "pending") {
-            if (!firstPendingPayment) {
-              firstPendingPayment = p;
-            }
             fineIds.forEach((id) => pendingFineIds.add(id));
             if (p.interestChargeIds) {
               p.interestChargeIds.forEach((id) => pendingInterestChargeIds.add(id));
@@ -187,7 +190,17 @@ export default function UserProfile({
         setPaidTotal(paid);
         setOutstandingTotal(outstanding);
         setPendingTotal(pending);
-        setPendingPayment(firstPendingPayment);
+        const activeFineIds = new Set(fines.map((fine) => fine.id));
+        const activeInterestChargeIds = new Set(interestCharges.map((charge) => charge.id));
+        const paymentsWithActiveItems = payments.filter((payment) => {
+          if (payment.status !== "pending") return true;
+          const fineIds = getFineIdsFromPayment(payment);
+          const chargeIds = payment.interestChargeIds ?? [];
+          return (fineIds.length > 0 || chargeIds.length > 0)
+            && fineIds.every((id) => activeFineIds.has(id))
+            && chargeIds.every((id) => activeInterestChargeIds.has(id));
+        });
+        setPendingPayment(getClaimablePendingPayment(paymentsWithActiveItems));
         setUnpaidFines(nextUnpaidFines);
         setUnpaidInterestCharges(nextUnpaidInterestCharges);
         setClaimedFineIds(claimedFineIds);
@@ -213,6 +226,7 @@ export default function UserProfile({
         setUnpaidInterestCharges([]);
         setSelectedFineIds([]);
         setSelectedInterestChargeIds([]);
+        setPendingPayment(null);
         setMobilePayBoxUrl(undefined);
         setStatsError(`Kunne ikke hente betalingsoversigt (${message}).`);
       } finally {
@@ -226,6 +240,18 @@ export default function UserProfile({
       isActive = false;
     };
   }, [userId, teamId, statsReloadKey]);
+
+  useEffect(() => {
+    if (!teamId || !userId) return;
+    let initialized = false;
+    return subscribeToPaymentsForUser(teamId, userId, () => {
+      if (!initialized) {
+        initialized = true;
+        return;
+      }
+      setStatsReloadKey((previous) => previous + 1);
+    });
+  }, [teamId, userId]);
 
   async function handleSaveName(): Promise<void> {
     const trimmed = editedName.trim();
@@ -580,6 +606,7 @@ export default function UserProfile({
 
       {pendingPayment && (
         <ClaimPaymentButton
+          key={pendingPayment.id}
           teamId={teamId}
           payment={pendingPayment}
           userId={userId}

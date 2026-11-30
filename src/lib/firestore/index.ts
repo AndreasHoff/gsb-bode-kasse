@@ -63,6 +63,7 @@ export {
 export {
   getPayments,
   getPaymentsForUser,
+  subscribeToPaymentsForUser,
   getPayment,
   createPayment,
   initiatePayment,
