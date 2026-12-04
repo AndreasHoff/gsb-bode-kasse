@@ -1,16 +1,17 @@
-// Feature: Admin Settings (F021, F022, F015, F023, F029, F032)
+// Feature: Admin Settings (F021, F022, F015, F023, F029, F032, F033)
 // Tabbed admin panel: payment approval, refunds/reconciliation, season management, member management, team configuration, interest charges.
 
 import { useState } from "react";
 import type { Role } from "../../types/domain";
-import { canApprovePayments, canManageSeasons, canManageMembers } from "../../lib/permissions";
+import { canApprovePayments, canManageSeasons, canManageMembers, canManageInterestRuns } from "../../lib/permissions";
 import AdminApproval from "../payments/AdminApproval";
 import MemberManagement from "./MemberManagement";
 import RefundReconcile from "./RefundReconcile";
 import TeamConfiguration from "./TeamConfiguration";
+import AdminInterestCharges from "../interest-charges/AdminInterestCharges";
 import "./admin-settings.css";
 
-type AdminTab = "payments" | "refunds" | "fines" | "members" | "config";
+type AdminTab = "payments" | "refunds" | "fines" | "members" | "config" | "interest";
 
 interface Props {
   teamId: string;
@@ -24,6 +25,7 @@ export default function AdminSettings({ teamId, actorId, userRole }: Props) {
   const showPayments = canApprovePayments(userRole);
   const showSeason = canManageSeasons(userRole);
   const showMembers = canManageMembers(userRole);
+  const showInterest = canManageInterestRuns(userRole);
 
   return (
     <div className="admin-settings">
@@ -73,6 +75,15 @@ export default function AdminSettings({ teamId, actorId, userRole }: Props) {
             Indstillinger
           </button>
         )}
+        {showInterest && (
+          <button
+            type="button"
+            className={`admin-settings__tab${activeTab === "interest" ? " admin-settings__tab--active" : ""}`}
+            onClick={() => setActiveTab("interest")}
+          >
+            Rentegebyr
+          </button>
+        )}
       </nav>
 
       <div className="admin-settings__content">
@@ -94,6 +105,9 @@ export default function AdminSettings({ teamId, actorId, userRole }: Props) {
         )}
         {activeTab === "config" && showSeason && (
           <TeamConfiguration teamId={teamId} actorId={actorId} />
+        )}
+        {activeTab === "interest" && showInterest && (
+          <AdminInterestCharges teamId={teamId} userRole={userRole} userId={actorId} />
         )}
       </div>
     </div>

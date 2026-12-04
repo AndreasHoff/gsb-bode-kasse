@@ -218,3 +218,212 @@
   color: #999;
   margin: 0;
 }
+
+/* =========================================================
+   Interest Run Review
+   ========================================================= */
+
+.interest-run-review {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.interest-run-review__header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.interest-run-review__title {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: #333;
+  margin: 0;
+}
+
+.interest-run-review__subtitle {
+  font-size: 0.9rem;
+  color: #666;
+  margin: 0;
+}
+
+.interest-run-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.interest-run-candidates__title,
+.interest-run-excluded__title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #999;
+  margin: 0 0 0.5rem;
+}
+
+.interest-run-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.interest-run-candidate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem;
+  background: #f9f9f9;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+}
+
+.interest-run-candidate-card--warning {
+  border-color: #f5a623;
+  background: #fffbf2;
+}
+
+.interest-run-candidate-card--excluded {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  opacity: 0.55;
+}
+
+.interest-run-candidate-card__header {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.interest-run-candidate-card__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1;
+}
+
+.interest-run-candidate-card__name {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #333;
+  margin: 0;
+}
+
+.interest-run-candidate-card__warning {
+  font-size: 0.8rem;
+  color: #c77700;
+  margin: 0;
+}
+
+.interest-run-fine-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  border-top: 1px solid #e8e8e8;
+  padding-top: 0.5rem;
+}
+
+.interest-run-fine-item {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.interest-run-fine-item__title {
+  font-size: 0.85rem;
+  color: #444;
+  flex: 1;
+}
+
+.interest-run-fine-item__meta {
+  font-size: 0.8rem;
+  color: #888;
+  flex-shrink: 0;
+}
+
+.interest-run-excluded {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.interest-run-excluded__badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #888;
+  background: #eee;
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  flex-shrink: 0;
+}
+
+.interest-run-review__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+}
+
+/* Interest run pending banner */
+.interest-run-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.2rem;
+  border-radius: 10px;
+  border: 2px solid #f5a623;
+  background: linear-gradient(135deg, #fff8ed, #fff3d4);
+  margin-bottom: 1rem;
+}
+
+.interest-run-banner__content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.interest-run-banner__title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #8b5000;
+  margin: 0;
+}
+
+.interest-run-banner__subtitle {
+  font-size: 0.8rem;
+  color: #c77700;
+  margin: 0;
+}
+
+.interest-run-banner__button {
+  flex-shrink: 0;
+  padding: 0.65rem 1rem;
+  border-radius: 7px;
+  border: none;
+  background: #f5a623;
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.interest-run-banner__button:active {
+  opacity: 0.9;
+  transform: scale(0.98);
+}

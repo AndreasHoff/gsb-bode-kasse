@@ -583,6 +583,7 @@ function App() {
             teamId={teamId}
             userRole={userRole}
             onOpenAdminApprovals={() => setActiveTab("settings")}
+            onOpenAdminSettings={() => setActiveTab("settings")}
             onMemberSelect={(memberId, memberName) => {
               setViewingMember({ userId: memberId, name: memberName });
             }}

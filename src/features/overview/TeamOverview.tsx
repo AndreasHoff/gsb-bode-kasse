@@ -6,11 +6,12 @@ import {
   getSeasonBalances,
   getPaymentsForReconciliation,
   getInterestChargesForSeason,
+  getPendingInterestRunForTeam,
 } from "../../lib/firestore";
 import { getClaimedPayments } from "../../lib/firestore/payments";
 import { formatAmount } from "../../lib/utils";
-import { canManageMembers, canApprovePayments } from "../../lib/permissions";
-import type { Membership, User, Role, UserSeasonBalance } from "../../types/domain";
+import { canManageMembers, canApprovePayments, canManageInterestRuns } from "../../lib/permissions";
+import type { Membership, User, Role, UserSeasonBalance, InterestRun } from "../../types/domain";
 import "./team-overview.css";
 
 interface TeamOverviewProps {
@@ -18,6 +19,7 @@ interface TeamOverviewProps {
   onMemberSelect: (memberId: string, memberName: string) => void;
   userRole?: Role | null;
   onOpenAdminApprovals?: () => void;
+  onOpenAdminSettings?: () => void;
 }
 
 type MemberRole = "admin" | "member";
@@ -32,7 +34,7 @@ type MemberStat = {
   hasDisputed?: boolean;
 };
 
-export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenAdminApprovals }: TeamOverviewProps) {
+export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenAdminApprovals, onOpenAdminSettings }: TeamOverviewProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noSeason, setNoSeason] = useState(false);
@@ -42,6 +44,7 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
   const [totalOwed, setTotalOwed] = useState(0);
   const [totalPaid, setTotalPaid] = useState(0);
   const [claimedPaymentsCount, setClaimedPaymentsCount] = useState(0);
+  const [pendingInterestRun, setPendingInterestRun] = useState<InterestRun | null>(null);
 
   const loadData = useCallback(async () => {
     if (!teamId) {
@@ -75,15 +78,17 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
       setSeasonName(season.name);
 
       // Fetch season balances (authoritative source of truth), payments for reconciliation, interest charges, and claimed payments
-      const [seasonBalanceData, paymentsForReconciliation, interestCharges, claimedPayments] = await Promise.all([
+      const [seasonBalanceData, paymentsForReconciliation, interestCharges, claimedPayments, pendingRun] = await Promise.all([
         getSeasonBalances(teamId, season.id),
         getPaymentsForReconciliation(teamId),
         getInterestChargesForSeason(teamId, season.id),
         getClaimedPayments(teamId),
+        getPendingInterestRunForTeam(teamId),
       ]);
 
       // Count claimed payments for notification badge
       setClaimedPaymentsCount(claimedPayments.length);
+      setPendingInterestRun(pendingRun);
 
       // Build lookup for user balances
       const balanceByUserId = new Map<string, UserSeasonBalance>();
@@ -239,6 +244,25 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
               className="payment-claim-notification__button"
             >
               Gennemgå nu →
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Pending interest run notification for admins */}
+      {!isLoading && canManageInterestRuns(userRole ?? null) && pendingInterestRun && (
+        <div className="interest-run-notification">
+          <div className="interest-run-notification__content">
+            <span>📋</span>
+            <span>Renter for {pendingInterestRun.month} afventer godkendelse</span>
+          </div>
+          {onOpenAdminSettings && (
+            <button
+              type="button"
+              onClick={onOpenAdminSettings}
+              className="interest-run-notification__button"
+            >
+              Gennemgå →
             </button>
           )}
         </div>

@@ -54,8 +54,6 @@ export default function PersonalOverview({ teamId, userId, viewerName }: Persona
   const [interestCharges, setInterestCharges] = useState<InterestChargeRow[]>([]);
   const loadRequestId = useRef(0);
 
-  // Storage key for persisting payment data across component lifecycle
-  const paymentDataStorageKey = `gsb:pending-payment:${teamId}:${userId}`;
 
   /**
    * Helper to get fine IDs from a payment, handling backward compatibility.

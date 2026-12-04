@@ -54,6 +54,11 @@ export function canDeleteInterestCharges(role: Role | null): boolean {
   return hasAdminAccess(role);
 }
 
+/** Returns true if the given role can manage interest runs */
+export function canManageInterestRuns(role: Role | null): boolean {
+  return hasAdminAccess(role);
+}
+
 /** Returns true if the given role can manage feature proposals */
 export function canManageProposals(role: Role | null): boolean {
   return hasAdminAccess(role);

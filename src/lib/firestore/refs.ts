@@ -9,6 +9,7 @@ import {
   fineConverter,
   paymentConverter,
   interestChargeConverter,
+  interestRunConverter,
   activityLogConverter,
   featureProposalConverter,
   userSeasonBalanceConverter,
@@ -97,3 +98,9 @@ export const interestChargeDoc = (teamId: string, chargeId: string) =>
 // activityLog is append-only — never update or delete entries
 export const activityLogCol = (teamId: string) =>
   collection(db, "teams", teamId, "activityLog").withConverter(activityLogConverter);
+
+export const interestRunsCol = (teamId: string) =>
+  collection(db, "teams", teamId, "interestRuns").withConverter(interestRunConverter);
+
+export const interestRunDoc = (teamId: string, runId: string) =>
+  doc(db, "teams", teamId, "interestRuns", runId).withConverter(interestRunConverter);

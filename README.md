@@ -107,6 +107,7 @@ docs/
 | F030 | Admin Pending Payment Recovery | Spec complete |
 | F031 | Tournament Credit System | Spec complete |
 | F032 | Payment Claim Verification | Spec complete |
+| F033 | Verified Interest Charges | Spec complete |
 
 ---
 

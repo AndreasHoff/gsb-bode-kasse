@@ -313,8 +313,53 @@
 .badge--pending { background:var(--color-warning-bg); color:var(--color-warning-text); border:1px solid var(--color-warning-border); }
 .badge--disputed { background:color-mix(in srgb, var(--color-accent) 12%, var(--color-surface-muted)); color:var(--color-accent); border:1px solid color-mix(in srgb, var(--color-accent) 55%, transparent); }
 
-/* Chevron */
-.team-member-chevron { color: var(--color-text-muted); font-size: 1.1rem; margin-left: 0.5rem; }
+/* Interest Run Notification - Admin banner for pending interest runs */
+.interest-run-notification {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.2rem;
+  border-radius: 1rem;
+  border: 2px solid #f5a623;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #f5a623 15%, var(--color-surface-muted)),
+    color-mix(in srgb, #f5a623 8%, var(--color-surface-muted))
+  );
+  margin-bottom: 1rem;
+}
+
+.interest-run-notification__content {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text);
+  line-height: 1.3;
+}
+
+.interest-run-notification__button {
+  flex-shrink: 0;
+  padding: 0.65rem 1rem;
+  border-radius: 0.7rem;
+  border: none;
+  background: #f5a623;
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.interest-run-notification__button:active {
+  opacity: 0.9;
+  transform: scale(0.98);
+}
 
 /* Payment Claim Notification - Prominent admin banner */
 .payment-claim-notification {

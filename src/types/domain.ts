@@ -110,9 +110,26 @@ export interface InterestCharge {
   amount: number; // Always 5 DKK
   chargedOn: string; // ISO 8601 date (YYYY-MM-DD)
   month: string; // YYYY-MM (e.g., "2026-09" for Sept fines)
-  reason: string; // Always "daily_outstanding_fine_interest"
+  reason: string; // "monthly_outstanding_fine_interest"
+  triggeringFineIds?: string[]; // Which fines triggered this charge
   createdAt: string;
   deletedAt?: string;
+}
+
+export type InterestRunStatus = "pending_review" | "approved" | "skipped";
+
+export interface InterestRun {
+  id: string;
+  teamId: string;
+  seasonId: string;
+  month: string; // YYYY-MM (the month whose fines this run covers)
+  status: InterestRunStatus;
+  candidateUserIds: string[];
+  excludedUserIds: string[];
+  chargesCreated: number;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdAt: string;
 }
 
 export interface ActivityLog {
@@ -135,6 +152,7 @@ export interface UserSeasonBalance {
   pendingBalance: number;
   approvedBalance: number;
   pendingCredit?: number; // Tournament credit to apply to next fine (DKK)
+  interestBalance?: number; // Sum of unpaid InterestCharge amounts (DKK)
   updatedAt: string;
 }
 

@@ -86,6 +86,14 @@ export {
   softDeleteInterestCharge,
 } from "./interest-charges";
 
+export {
+  getInterestRunForMonth,
+  getPendingInterestRunForTeam,
+  exemptMemberFromInterestRun,
+  approveInterestRun,
+  skipInterestRun,
+} from "./interest-runs";
+
 export type { CreateProposalInput, UpdateProposalInput } from "./proposals";
 export {
   getProposals,

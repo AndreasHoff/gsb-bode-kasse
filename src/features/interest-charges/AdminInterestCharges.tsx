@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { InterestCharge, User, Season, Payment } from "../../types/domain";
+import type { InterestCharge, InterestRun, User, Season, Payment, Role } from "../../types/domain";
 import {
   getActiveSeason,
   getInterestChargesForSeason,
   getUsers,
   getPayments,
   softDeleteInterestCharge,
+  getPendingInterestRunForTeam,
 } from "../../lib/firestore";
 import { formatAmount, formatRelativeTime } from "../../lib/utils";
-import { canDeleteInterestCharges } from "../../lib/permissions";
+import { canDeleteInterestCharges, canManageInterestRuns } from "../../lib/permissions";
+import AdminInterestRunReview from "./AdminInterestRunReview";
 import "./interest-charges.css";
 
 interface AdminInterestChargesProps {
@@ -44,17 +46,22 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingRun, setPendingRun] = useState<InterestRun | null>(null);
+  const [showRunReview, setShowRunReview] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
 
     try {
-      const [activeSeason, allUsers, allPayments] = await Promise.all([
+      const [activeSeason, allUsers, allPayments, pendingInterestRun] = await Promise.all([
         getActiveSeason(teamId),
         getUsers(),
         getPayments(teamId),
+        getPendingInterestRunForTeam(teamId),
       ]);
+
+      setPendingRun(pendingInterestRun);
 
       if (!activeSeason) {
         setError("Ingen aktiv sæson fundet");
@@ -110,39 +117,28 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
     setDeleteConfirm({ chargeId, month, amount, userName });
   }
 
-  // Build summary data
   const memberSummaries = useMemo(() => {
-    // Create a map of userId -> userName for quick lookup
     const userNameMap = new Map<string, string>();
     for (const user of users) {
       userNameMap.set(user.id, user.name);
     }
 
-    // Build a set of approved interest charge IDs (paid charges)
-    const approvedInterestChargeIds = new Set<string>();
+    const approvedIds = new Set<string>();
     for (const payment of payments) {
       if (payment.status === "approved" && payment.interestChargeIds) {
         for (const chargeId of payment.interestChargeIds) {
-          approvedInterestChargeIds.add(chargeId);
+          approvedIds.add(chargeId);
         }
       }
     }
 
-    // Filter charges to only unpaid ones
-    const unpaidCharges = charges.filter(
-      (charge) => !approvedInterestChargeIds.has(charge.id)
-    );
-
+    const unpaid = charges.filter((c) => !approvedIds.has(c.id));
     const summaryMap = new Map<string, MemberInterestSummary>();
 
-    for (const charge of unpaidCharges) {
+    for (const charge of unpaid) {
       const existing = summaryMap.get(charge.userId);
       const months = existing?.months ?? [];
-
-      if (!months.includes(charge.month)) {
-        months.push(charge.month);
-      }
-
+      if (!months.includes(charge.month)) months.push(charge.month);
       summaryMap.set(charge.userId, {
         userId: charge.userId,
         userName: userNameMap.get(charge.userId) ?? "Ukendt bruger",
@@ -151,31 +147,24 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
         months,
         charges: [...(existing?.charges ?? []), charge],
       });
-
-      console.log(`Updated summary for user ${charge.userId}:`, summaryMap.get(charge.userId));
     }
 
-    return Array.from(summaryMap.values())
-      .sort((a, b) => b.totalAmount - a.totalAmount);
+    return Array.from(summaryMap.values()).sort((a, b) => b.totalAmount - a.totalAmount);
   }, [charges, payments, users]);
 
-  // Build set of approved interest charge IDs (paid charges)
   const approvedInterestChargeIds = useMemo(() => {
     const set = new Set<string>();
     for (const payment of payments) {
       if (payment.status === "approved" && payment.interestChargeIds) {
-        for (const chargeId of payment.interestChargeIds) {
-          set.add(chargeId);
-        }
+        for (const chargeId of payment.interestChargeIds) set.add(chargeId);
       }
     }
     return set;
   }, [payments]);
 
-  // Filter to unpaid charges only
   const unpaidCharges = useMemo(
-    () => charges.filter((charge) => !approvedInterestChargeIds.has(charge.id)),
-    [charges, approvedInterestChargeIds]
+    () => charges.filter((c) => !approvedInterestChargeIds.has(c.id)),
+    [charges, approvedInterestChargeIds],
   );
 
   const totalMembersWithInterest = memberSummaries.length;
@@ -186,6 +175,31 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
     ? memberSummaries.find((s) => s.userId === selectedMemberId)
     : null;
 
+  if (showRunReview && pendingRun) {
+    return (
+      <div className="interest-charges-admin">
+        <button
+          type="button"
+          className="interest-back-btn mb-4"
+          onClick={() => setShowRunReview(false)}
+        >
+          ← Tilbage til rentegebyr
+        </button>
+        <AdminInterestRunReview
+          teamId={teamId}
+          run={pendingRun}
+          userRole={userRole as Role | null}
+          userId={userId}
+          onComplete={() => {
+            setShowRunReview(false);
+            setPendingRun(null);
+            void loadData();
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="interest-charges-admin">
       <h1 className="app-title">Rentegebyr</h1>
@@ -194,6 +208,26 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
       </p>
 
       {error && <p className="status-error mb-4">{error}</p>}
+
+      {!loading && pendingRun && canManageInterestRuns(userRole as Role | null) && (
+        <div className="interest-run-banner">
+          <div className="interest-run-banner__content">
+            <p className="interest-run-banner__title">
+              📋 Renter for {pendingRun.month} afventer godkendelse
+            </p>
+            <p className="interest-run-banner__subtitle">
+              {pendingRun.candidateUserIds.length - pendingRun.excludedUserIds.length} kandidater · Gennemgå og godkend
+            </p>
+          </div>
+          <button
+            type="button"
+            className="interest-run-banner__button"
+            onClick={() => setShowRunReview(true)}
+          >
+            Gennemgå nu →
+          </button>
+        </div>
+      )}
 
       {loading && <p className="status-note">Henter rentegebyr...</p>}
 
@@ -213,9 +247,7 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
             <div className="interest-stat-card">
               <span className="interest-stat-card__emoji">💰</span>
               <span className="interest-stat-card__label">Samlet rentegebyr</span>
-              <span className="interest-stat-card__value">
-                {formatAmount(totalInterestAmount)}
-              </span>
+              <span className="interest-stat-card__value">{formatAmount(totalInterestAmount)}</span>
             </div>
           </div>
 
@@ -243,9 +275,7 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
                         {summary.chargeCount} gebyr · {summary.months.join(", ")}
                       </p>
                     </div>
-                    <p className="interest-member-card__amount">
-                      {formatAmount(summary.totalAmount)}
-                    </p>
+                    <p className="interest-member-card__amount">{formatAmount(summary.totalAmount)}</p>
                   </button>
                 ))}
               </div>
@@ -261,14 +291,8 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
               >
                 ← Tilbage til liste
               </button>
-
-              <h2 className="interest-detail-section__title">
-                {selectedMemberSummary.userName}
-              </h2>
-              <p className="interest-detail-section__meta">
-                {selectedMemberSummary.chargeCount} rentegebyr
-              </p>
-
+              <h2 className="interest-detail-section__title">{selectedMemberSummary.userName}</h2>
+              <p className="interest-detail-section__meta">{selectedMemberSummary.chargeCount} rentegebyr</p>
               <div className="interest-charge-list">
                 {selectedMemberSummary.charges
                   .sort((a, b) => b.chargedOn.localeCompare(a.chargedOn))
@@ -276,18 +300,14 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
                     <article key={charge.id} className="interest-charge-card">
                       <div className="interest-charge-card__header">
                         <div className="interest-charge-card__info">
-                          <p className="interest-charge-card__month">
-                            Rente fra {charge.month}
-                          </p>
+                          <p className="interest-charge-card__month">Rente fra {charge.month}</p>
                           <p className="interest-charge-card__meta">
                             Opkrævet {formatRelativeTime(charge.createdAt)}
                           </p>
                         </div>
-                        <p className="interest-charge-card__amount">
-                          {formatAmount(charge.amount)}
-                        </p>
+                        <p className="interest-charge-card__amount">{formatAmount(charge.amount)}</p>
                       </div>
-                      {canDeleteInterestCharges(userRole as any) && (
+                      {canDeleteInterestCharges(userRole as Role | null) && (
                         <div className="interest-charge-card__actions">
                           <button
                             type="button"
@@ -313,11 +333,7 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
         </>
       )}
 
-      {errorMessage && (
-        <div className="status-error mt-4">
-          {errorMessage}
-        </div>
-      )}
+      {errorMessage && <div className="status-error mt-4">{errorMessage}</div>}
 
       {deleteConfirm && (
         <div className="modal-overlay">
@@ -327,7 +343,8 @@ export default function AdminInterestCharges({ teamId, userRole, userId = "" }: 
             </div>
             <div className="modal-body">
               <p>
-                Vil du slette rentegebyret for {deleteConfirm.userName} fra {deleteConfirm.month} ({formatAmount(deleteConfirm.amount)})?
+                Vil du slette rentegebyret for {deleteConfirm.userName} fra {deleteConfirm.month} (
+                {formatAmount(deleteConfirm.amount)})?
               </p>
               <p className="text-xs text-[var(--color-text-muted)] mt-2">
                 ⚠️ Denne handling kan ikke fortrydes.

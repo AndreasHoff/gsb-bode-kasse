@@ -235,6 +235,12 @@ Immutable audit trail of all significant actions.
 - `rule.proposal_approved` (F026 — admin approves proposal, creates FineRule)
 - `rule.proposal_denied` (F026 — admin denies proposal)
 - `balance.updated` (F024)
+- `interest.charged` — InterestCharge created (F029/F033)
+- `interest.deleted` — InterestCharge soft-deleted
+- `interest.run.created` — Monthly InterestRun created by system (F033)
+- `interest.run.approved` — Admin approved an InterestRun (F033)
+- `interest.run.skipped` — Admin skipped an InterestRun (F033)
+- `interest.exempted` — Admin exempted a member from an InterestRun (F033)
 
 **Business Rules:**
 - ActivityLog entries are never deleted
@@ -255,6 +261,7 @@ Tracks a user's financial state within a specific team and season.
 | outstandingBalance| number   | Total unpaid fines (DKK)                         |
 | pendingBalance    | number   | Total pending payments awaiting approval (DKK)   |
 | approvedBalance   | number   | Total approved payments (DKK)                    |
+| interestBalance   | number?  | Sum of unpaid InterestCharge amounts (DKK) — F033 |
 | updatedAt         | datetime | Last balance update timestamp                    |
 
 **Business Rules:**
@@ -263,8 +270,64 @@ Tracks a user's financial state within a specific team and season.
 - Balance updates write a `balance.updated` ActivityLog entry
 - Only balances for the active season are actively maintained
 - When a season is closed, its balances are frozen
+- `interestBalance` is incremented by 5 atomically when an InterestCharge is created (F033)
 - ActivityLog entries are never deleted
 - All mutations to Fine, Payment, Membership must create a log entry
+
+---
+
+## InterestCharge
+
+A daily 5 DKK charge applied to members with unpaid fines from the previous month.
+
+| Field             | Type      | Description                                            |
+|-------------------|-----------|--------------------------------------------------------|
+| id                | string    | Deterministic: "${teamId}_${userId}_${month}_${chargedOn}" |
+| userId            | string    | Reference to User                                      |
+| teamId            | string    | Reference to Team                                      |
+| seasonId          | string    | Reference to Season                                    |
+| amount            | number    | Always 5 DKK                                           |
+| chargedOn         | string    | YYYY-MM-DD (Copenhagen timezone)                       |
+| month             | string    | YYYY-MM — the calendar month whose fines this covers   |
+| triggeringFineIds | string[]? | Fine IDs that triggered this charge (F033)             |
+| reason            | string    | "monthly_outstanding_fine_interest"                    |
+| createdAt         | datetime  | Creation timestamp                                     |
+| deletedAt         | datetime? | Soft delete timestamp                                  |
+
+**Business Rules:**
+- Idempotency enforced by deterministic document ID
+- Only created when an approved InterestRun exists for the month (F033)
+- Soft-deleted charges decrement UserSeasonBalance.interestBalance
+
+---
+
+## InterestRun
+
+Tracks the state of the monthly admin-driven interest approval flow for one team and one month.
+
+| Field             | Type              | Description                                      |
+|-------------------|-------------------|--------------------------------------------------|
+| id                | string            | Deterministic: "${teamId}_${month}"              |
+| teamId            | string            | Reference to Team                                |
+| seasonId          | string            | Reference to active Season at run time           |
+| month             | string            | YYYY-MM — the calendar month whose fines this run covers |
+| status            | InterestRunStatus | "pending_review", "approved", or "skipped"       |
+| candidateUserIds  | string[]          | Members identified as eligible for interest      |
+| excludedUserIds   | string[]          | Members exempted by admin                        |
+| chargesCreated    | number            | How many InterestCharge records were created     |
+| approvedBy        | string?           | userId of approving admin                        |
+| approvedAt        | datetime?         | When run was approved                            |
+| createdAt         | datetime          | When run was created                             |
+
+**Business Rules:**
+- One InterestRun per team per month (enforced by deterministic ID)
+- candidateUserIds is computed by the Cloud Function on the 1st of each month
+- excludedUserIds is managed by admin during review
+- An InterestRun with no candidates is skipped automatically (not created)
+- Approved runs trigger the daily scheduler to charge remaining qualifying candidates
+- ActivityLog: interest.run.created, interest.run.approved, interest.run.skipped, interest.exempted
+
+**Firestore path:** `teams/{teamId}/interestRuns/{interestRunId}`
 
 ---
 

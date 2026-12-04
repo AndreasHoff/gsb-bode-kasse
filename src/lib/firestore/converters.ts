@@ -14,6 +14,8 @@ import type {
   Fine,
   Payment,
   InterestCharge,
+  InterestRun,
+  InterestRunStatus,
   ActivityLog,
   FeatureProposal,
   PaymentStatus,
@@ -95,6 +97,8 @@ interface UserSeasonBalanceDoc extends DocumentData {
   outstandingBalance: number;
   pendingBalance: number;
   approvedBalance: number;
+  pendingCredit?: number;
+  interestBalance?: number;
   updatedAt: Timestamp;
 }
 
@@ -143,7 +147,9 @@ interface InterestChargeDoc extends DocumentData {
   chargedOn: string; // ISO 8601 date (YYYY-MM-DD) - stored as string for date comparison
   month: string; // YYYY-MM (e.g., "2026-09")
   reason: string;
+  triggeringFineIds?: string[];
   createdAt: Timestamp;
+  deletedAt?: Timestamp;
 }
 
 interface ActivityLogDoc extends DocumentData {
@@ -318,6 +324,8 @@ export const userSeasonBalanceConverter: FirestoreDataConverter<
       outstandingBalance: b.outstandingBalance,
       pendingBalance: b.pendingBalance,
       approvedBalance: b.approvedBalance,
+      ...(b.pendingCredit !== undefined && { pendingCredit: b.pendingCredit }),
+      ...(b.interestBalance !== undefined && { interestBalance: b.interestBalance }),
       updatedAt: Timestamp.fromDate(new Date(b.updatedAt)),
     };
   },
@@ -331,6 +339,8 @@ export const userSeasonBalanceConverter: FirestoreDataConverter<
       outstandingBalance: d.outstandingBalance ?? 0,
       pendingBalance: d.pendingBalance ?? 0,
       approvedBalance: d.approvedBalance ?? 0,
+      pendingCredit: d.pendingCredit ?? 0,
+      interestBalance: d.interestBalance ?? 0,
       updatedAt: toIso(d.updatedAt),
     };
   },
@@ -454,7 +464,11 @@ export const interestChargeConverter: FirestoreDataConverter<
       chargedOn: ic.chargedOn,
       month: ic.month,
       reason: ic.reason,
+      ...(ic.triggeringFineIds !== undefined && { triggeringFineIds: ic.triggeringFineIds }),
       createdAt: Timestamp.fromDate(new Date(ic.createdAt)),
+      ...(ic.deletedAt !== undefined && {
+        deletedAt: Timestamp.fromDate(new Date(ic.deletedAt)),
+      }),
     };
   },
   fromFirestore(snapshot: QueryDocumentSnapshot<InterestChargeDoc>): InterestCharge {
@@ -468,13 +482,67 @@ export const interestChargeConverter: FirestoreDataConverter<
       chargedOn: d.chargedOn,
       month: d.month,
       reason: d.reason,
+      triggeringFineIds: d.triggeringFineIds ?? [],
+      createdAt: toIso(d.createdAt),
+      deletedAt: toIsoOpt(d.deletedAt),
+    };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// InterestRun
+// ---------------------------------------------------------------------------
+
+interface InterestRunDoc extends DocumentData {
+  teamId: string;
+  seasonId: string;
+  month: string;
+  status: InterestRunStatus;
+  candidateUserIds: string[];
+  excludedUserIds: string[];
+  chargesCreated: number;
+  approvedBy?: string;
+  approvedAt?: Timestamp;
+  createdAt: Timestamp;
+}
+
+export const interestRunConverter: FirestoreDataConverter<InterestRun, InterestRunDoc> = {
+  toFirestore(modelObject: WithFieldValue<InterestRun>): InterestRunDoc {
+    const r = modelObject as InterestRun;
+    return {
+      teamId: r.teamId,
+      seasonId: r.seasonId,
+      month: r.month,
+      status: r.status,
+      candidateUserIds: r.candidateUserIds,
+      excludedUserIds: r.excludedUserIds,
+      chargesCreated: r.chargesCreated,
+      ...(r.approvedBy !== undefined && { approvedBy: r.approvedBy }),
+      ...(r.approvedAt !== undefined && {
+        approvedAt: Timestamp.fromDate(new Date(r.approvedAt)),
+      }),
+      createdAt: Timestamp.fromDate(new Date(r.createdAt)),
+    };
+  },
+  fromFirestore(snapshot: QueryDocumentSnapshot<InterestRunDoc>): InterestRun {
+    const d = snapshot.data();
+    return {
+      id: snapshot.id,
+      teamId: d.teamId,
+      seasonId: d.seasonId,
+      month: d.month,
+      status: d.status,
+      candidateUserIds: d.candidateUserIds ?? [],
+      excludedUserIds: d.excludedUserIds ?? [],
+      chargesCreated: d.chargesCreated ?? 0,
+      approvedBy: d.approvedBy,
+      approvedAt: toIsoOpt(d.approvedAt),
       createdAt: toIso(d.createdAt),
     };
   },
 };
 
-export const activityLogConverter: FirestoreDataConverter<ActivityLog, ActivityLogDoc> = {
-  toFirestore(modelObject: WithFieldValue<ActivityLog>): ActivityLogDoc {
+export const activityLogConverter: FirestoreDataConverter<ActivityLog, ActivityLogDoc> = {  toFirestore(modelObject: WithFieldValue<ActivityLog>): ActivityLogDoc {
     const log = modelObject as ActivityLog;
     // Clean metadata: remove undefined values (Firestore doesn't allow them)
     const cleanMetadata = log.metadata
