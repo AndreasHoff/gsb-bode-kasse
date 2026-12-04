@@ -4,6 +4,18 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 
 ---
 
+## v1.8.0 — 2. december 2026
+
+**Feature: Verificerede rentegebyrer (F033)**
+
+- Administratorer godkender månedlige rentekørsler manuelt før opkrævning starter
+- Admin kan fritage enkeltpersoner (fx hvis de har betalt direkte i MobilePay)
+- Renter opkræves derefter automatisk dagligt (5 DKK/dag) dokstul en kørsel er godkendt
+- Cloud Scheduler håndterer daglig opkrævning — admin kører ingen scripts
+- Alle rentegebyrer har korrekt månedsbetegnelse og triggering fine-IDs for audit trail
+
+---
+
 ## v1.7.4 — 4. november 2026
 
 **Bugfix: Opdateringsknap i Hold vises nu kun for admins**
