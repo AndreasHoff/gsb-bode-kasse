@@ -64,11 +64,13 @@ export async function getPaymentsForUser(
 export function subscribeToPaymentsForUser(
   teamId: string,
   userId: string,
-  onChange: () => void,
+  onChange: (payments: Payment[]) => void,
   onError?: (error: Error) => void,
 ): () => void {
   const q = query(paymentsCol(teamId), where("userId", "==", userId));
-  return onSnapshot(q, () => onChange(), onError);
+  return onSnapshot(q, (snapshot) => {
+    onChange(snapshot.docs.map((entry) => entry.data()));
+  }, onError);
 }
 
 /**

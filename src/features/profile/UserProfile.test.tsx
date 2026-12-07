@@ -5,22 +5,22 @@ import UserProfile from "./UserProfile";
 import type { Fine, Payment } from "../../types/domain";
 
 const mocks = vi.hoisted(() => ({
-  getFinesForUserMock: vi.fn(),
+  subscribeToFinesForUserMock: vi.fn(),
   getPaymentsForUserMock: vi.fn(),
   getTeamMock: vi.fn(),
   updateUserProfileMock: vi.fn(),
   createCombinedPaymentMock: vi.fn(),
-  getInterestChargesForUserMock: vi.fn(),
+  subscribeToInterestChargesForUserMock: vi.fn(),
   subscribeToPaymentsForUserMock: vi.fn(),
 }));
 
 vi.mock("../../lib/firestore", () => ({
-  getFinesForUser: mocks.getFinesForUserMock,
+  subscribeToFinesForUser: mocks.subscribeToFinesForUserMock,
   getPaymentsForUser: mocks.getPaymentsForUserMock,
   getTeam: mocks.getTeamMock,
   updateUserProfile: mocks.updateUserProfileMock,
   createCombinedPayment: mocks.createCombinedPaymentMock,
-  getInterestChargesForUser: mocks.getInterestChargesForUserMock,
+  subscribeToInterestChargesForUser: mocks.subscribeToInterestChargesForUserMock,
   subscribeToPaymentsForUser: mocks.subscribeToPaymentsForUserMock,
 }));
 
@@ -81,8 +81,14 @@ describe("UserProfile payment flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage.clear();
-    mocks.getFinesForUserMock.mockResolvedValue([fineOne, fineTwo]);
-    mocks.getPaymentsForUserMock.mockResolvedValue([unpaidPayment]);
+    mocks.subscribeToFinesForUserMock.mockImplementation((_teamId, _userId, onFines) => {
+      onFines([fineOne, fineTwo]);
+      return vi.fn();
+    });
+    mocks.subscribeToPaymentsForUserMock.mockImplementation((_teamId, _userId, onPayments) => {
+      onPayments([unpaidPayment]);
+      return vi.fn();
+    });
     mocks.getTeamMock.mockResolvedValue({
       id: "team-1",
       name: "GSB",
@@ -92,8 +98,10 @@ describe("UserProfile payment flow", () => {
     });
     mocks.updateUserProfileMock.mockResolvedValue(undefined);
     mocks.createCombinedPaymentMock.mockResolvedValue(pendingPayment);
-    mocks.getInterestChargesForUserMock.mockResolvedValue([]);
-    mocks.subscribeToPaymentsForUserMock.mockReturnValue(vi.fn());
+    mocks.subscribeToInterestChargesForUserMock.mockImplementation((_teamId, _userId, onInterest) => {
+      onInterest([]);
+      return vi.fn();
+    });
     // Spy on location.href setter instead of window.open (navigation changed to same-tab)
     vi.spyOn(window, "open").mockReturnValue(null);
     Object.defineProperty(window, "location", {
@@ -109,9 +117,7 @@ describe("UserProfile payment flow", () => {
       fineIds: ["fine-1"],
       amount: 50,
     };
-    mocks.getPaymentsForUserMock
-      .mockResolvedValueOnce([unpaidPayment])
-      .mockResolvedValue([selectedPendingPayment]);
+    mocks.createCombinedPaymentMock.mockResolvedValue(selectedPendingPayment);
 
     renderProfile();
 
@@ -152,9 +158,6 @@ describe("UserProfile payment flow", () => {
 
   it("registers all outstanding fines when user taps pay all", async () => {
     const user = userEvent.setup();
-    mocks.getPaymentsForUserMock
-      .mockResolvedValueOnce([unpaidPayment])
-      .mockResolvedValue([pendingPayment]);
 
     renderProfile();
 
@@ -176,8 +179,20 @@ describe("UserProfile payment flow", () => {
     });
   });
 
+  function startWithPayments(payments: Payment[]) {
+    mocks.subscribeToPaymentsForUserMock.mockImplementation((_teamId, _userId, onPayments) => {
+      onPayments(payments);
+      return vi.fn();
+    });
+  }
+
+  function publishPayments(payments: Payment[]) {
+    const onPayments = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as (items: Payment[]) => void;
+    act(() => onPayments(payments));
+  }
+
   it("shows pending amount as temporary paid", async () => {
-    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
+    startWithPayments([pendingPayment]);
 
     renderProfile();
 
@@ -187,64 +202,62 @@ describe("UserProfile payment flow", () => {
   });
 
   it("hides the claim button when an admin approves the payment while the profile is open", async () => {
-    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
+    startWithPayments([pendingPayment]);
     renderProfile();
     expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
 
-    const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
-    act(() => onPaymentChange()); // Initial snapshot
-    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "approved" }]);
-    act(() => onPaymentChange());
+    publishPayments([{ ...pendingPayment, status: "approved" }]);
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
     });
+    expect(mocks.getPaymentsForUserMock).not.toHaveBeenCalled();
+    expect(mocks.subscribeToPaymentsForUserMock).toHaveBeenCalledTimes(1);
+    expect(mocks.subscribeToFinesForUserMock).toHaveBeenCalledTimes(1);
+    expect(mocks.subscribeToInterestChargesForUserMock).toHaveBeenCalledTimes(1);
+    expect(mocks.getTeamMock).toHaveBeenCalledTimes(1);
   });
 
   it("hides the claim button for a payment whose fine was deleted", async () => {
-    mocks.getFinesForUserMock.mockResolvedValue([fineTwo]);
-    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, fineIds: [fineOne.id], amount: 50 }]);
+    mocks.subscribeToFinesForUserMock.mockImplementation((_teamId, _userId, onFines) => {
+      onFines([fineTwo]);
+      return vi.fn();
+    });
+    startWithPayments([{ ...pendingPayment, fineIds: [fineOne.id], amount: 50 }]);
 
     renderProfile();
 
     await waitFor(() => {
-      expect(mocks.getPaymentsForUserMock).toHaveBeenCalled();
+      expect(mocks.subscribeToPaymentsForUserMock).toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
     });
   });
 
   it("returns to the payment flow after denial and shows a claim only for a new payment", async () => {
-    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
+    startWithPayments([pendingPayment]);
     renderProfile();
     expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
 
-    const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
-    act(() => onPaymentChange()); // Initial snapshot
-    mocks.getPaymentsForUserMock.mockResolvedValue([unpaidPayment]);
-    act(() => onPaymentChange());
+    publishPayments([unpaidPayment]);
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Betal alle udestående bøder via MobilePay/i })).toBeEnabled();
     });
 
-    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, id: "new-payment" }]);
-    act(() => onPaymentChange());
+    publishPayments([{ ...pendingPayment, id: "new-payment" }]);
     expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
   });
 
   it("logs whether a payment is awaiting admin approval when the profile loads and updates", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "claimed" }]);
+      startWithPayments([{ ...pendingPayment, status: "claimed" }]);
       renderProfile();
       await waitFor(() => {
         expect(log).toHaveBeenCalledWith("[user-profile] awaiting admin approval:", true);
       });
 
-      const onPaymentChange = mocks.subscribeToPaymentsForUserMock.mock.calls[0][2] as () => void;
-      act(() => onPaymentChange()); // Initial snapshot
-      mocks.getPaymentsForUserMock.mockResolvedValue([{ ...pendingPayment, status: "approved" }]);
-      act(() => onPaymentChange());
+      publishPayments([{ ...pendingPayment, status: "approved" }]);
       await waitFor(() => {
         expect(log).toHaveBeenCalledWith("[user-profile] awaiting admin approval:", false);
       });

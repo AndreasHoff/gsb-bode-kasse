@@ -1,4 +1,4 @@
-import { getDocs, doc, writeBatch, query, where, getDoc } from "firebase/firestore";
+import { onSnapshot, getDocs, doc, writeBatch, query, where, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { interestChargesCol, activityLogCol } from "./refs";
 import type { InterestCharge, ActivityLog } from "../../types/domain";
@@ -13,6 +13,18 @@ export async function getInterestChargesForUser(
   const q = query(interestChargesCol(teamId), where("userId", "==", userId));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data());
+}
+
+export function subscribeToInterestChargesForUser(
+  teamId: string,
+  userId: string,
+  onChange: (items: InterestCharge[]) => void,
+  onError: (error: Error) => void,
+): () => void {
+  const q = query(interestChargesCol(teamId), where("userId", "==", userId));
+  return onSnapshot(q, (snapshot) => {
+    onChange(snapshot.docs.map((entry) => entry.data()).filter((item) => !item.deletedAt));
+  }, onError);
 }
 
 /**

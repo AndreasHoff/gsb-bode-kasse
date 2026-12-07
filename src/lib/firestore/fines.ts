@@ -1,4 +1,4 @@
-import { getDocs, getDoc, doc, writeBatch, query, where } from "firebase/firestore";
+import { onSnapshot, getDocs, getDoc, doc, writeBatch, query, where } from "firebase/firestore";
 import { db } from "../firebase";
 import { finesCol, fineDoc, activityLogCol, paymentsCol, userSeasonBalanceDoc } from "./refs";
 import type { Fine, ActivityLog, Payment } from "../../types/domain";
@@ -24,6 +24,18 @@ export async function getFinesForUser(
   const snap = await getDocs(q);
   const fines = snap.docs.map((d) => d.data());
   return includeDeleted ? fines : fines.filter((f) => !f.deletedAt);
+}
+
+export function subscribeToFinesForUser(
+  teamId: string,
+  userId: string,
+  onChange: (items: Fine[]) => void,
+  onError: (error: Error) => void,
+): () => void {
+  const q = query(finesCol(teamId), where("assignedTo", "array-contains", userId));
+  return onSnapshot(q, (snapshot) => {
+    onChange(snapshot.docs.map((entry) => entry.data()).filter((item) => !item.deletedAt));
+  }, onError);
 }
 
 export async function getFine(teamId: string, fineId: string): Promise<Fine | null> {

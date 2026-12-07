@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getActiveSeason,
   getMemberships,
@@ -11,21 +11,36 @@ import {
 import { getClaimedPayments } from "../../lib/firestore/payments";
 import { formatAmount } from "../../lib/utils";
 import { canManageMembers, canApprovePayments, canManageInterestRuns } from "../../lib/permissions";
-import type { Membership, User, Role, UserSeasonBalance, InterestRun } from "../../types/domain";
+import type { Membership, User, Role, UserSeasonBalance, InterestRun, Season } from "../../types/domain";
 import "./team-overview.css";
 
 interface TeamOverviewProps {
   teamId: string;
-  onMemberSelect: (memberId: string, memberName: string) => void;
+  isVisible: boolean;
+  revision: number;
+  onSeasonChange: (seasonId: string) => void;
+  onMemberSelect: (member: SelectedMember) => void;
   userRole?: Role | null;
   onOpenAdminApprovals?: () => void;
   onOpenAdminSettings?: () => void;
 }
 
+export interface SelectedMember {
+  userId: string;
+  name: string;
+  season: Season;
+  balance: UserSeasonBalance | null;
+  interestTotal: number;
+}
+
+const HOLD_FRESHNESS_MS = 30_000;
+
 type MemberRole = "admin" | "member";
 
 type MemberStat = {
   user: User;
+  balance: UserSeasonBalance | null;
+  interestTotal: number;
   totalDebt: number;
   paidAmount: number;
   totalIssued: number;
@@ -34,171 +49,197 @@ type MemberStat = {
   hasDisputed?: boolean;
 };
 
-export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenAdminApprovals, onOpenAdminSettings }: TeamOverviewProps) {
+type HoldSnapshot = {
+  season: Season | null;
+  memberStats: MemberStat[];
+  totalIssued: number;
+  totalOwed: number;
+  totalPaid: number;
+  claimedPaymentsCount: number;
+  pendingInterestRun: InterestRun | null;
+};
+
+async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<HoldSnapshot> {
+  const [season, users, memberships] = await Promise.all([
+    getActiveSeason(teamId),
+    getUsers(),
+    getMemberships(teamId),
+  ]);
+
+  const membershipByUserId = new Map<string, Membership>();
+  for (const m of memberships) {
+    membershipByUserId.set(m.userId, m);
+  }
+
+  if (!season) {
+    return { season: null, memberStats: [], totalIssued: 0, totalOwed: 0, totalPaid: 0, claimedPaymentsCount: 0, pendingInterestRun: null };
+  }
+
+  // Fetch season balances (authoritative source of truth), payments for reconciliation, interest charges, and claimed payments
+  const [seasonBalanceData, paymentsForReconciliation, interestCharges, claimedPayments, pendingRun] = await Promise.all([
+    getSeasonBalances(teamId, season.id),
+    getPaymentsForReconciliation(teamId),
+    getInterestChargesForSeason(teamId, season.id),
+    canApprovePayments(userRole ?? null) ? getClaimedPayments(teamId) : [],
+    canManageInterestRuns(userRole ?? null) ? getPendingInterestRunForTeam(teamId) : null,
+  ]);
+
+  // Build lookup for user balances
+  const balanceByUserId = new Map<string, UserSeasonBalance>();
+  for (const balance of seasonBalanceData) {
+    balanceByUserId.set(balance.userId, balance);
+  }
+
+  // Build lookup for user interest charges (excluding deleted ones)
+  const interestByUserId = new Map<string, number>();
+  for (const charge of interestCharges) {
+    if (charge.deletedAt) continue;
+    const current = interestByUserId.get(charge.userId) ?? 0;
+    interestByUserId.set(charge.userId, current + charge.amount);
+  }
+
+  // Build lookup for pending/disputed statuses
+  const userHasPending = new Set<string>();
+  const userHasDisputed = new Set<string>();
+  for (const payment of paymentsForReconciliation) {
+    if (payment.status === "pending") {
+      userHasPending.add(payment.userId);
+    }
+    if (payment.status === "disputed") {
+      userHasDisputed.add(payment.userId);
+    }
+  }
+
+  // Calculate team aggregates from member balances + interest charges
+  // This ensures consistency: totalIssued = totalOwed + totalPaid
+  let aggIssued = 0;
+  let aggOwed = 0;
+  let aggPaid = 0;
+
+  // Sum all member balances
+  for (const balance of seasonBalanceData) {
+    aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance;
+    aggOwed += balance.outstandingBalance + balance.pendingBalance;
+    aggPaid += balance.approvedBalance;
+  }
+
+  // Add unpaid interest charges to both issued and owed
+  for (const interestAmount of interestByUserId.values()) {
+    aggIssued += interestAmount;
+    aggOwed += interestAmount;
+  }
+
+  const stats: MemberStat[] = users.map((user) => {
+    const balance = balanceByUserId.get(user.id);
+    const membership = membershipByUserId.get(user.id);
+    const role: MemberRole = membership?.role === "admin" ? "admin" : "member";
+
+    // totalDebt = outstanding + pending (both are unpaid) + unpaid interest charges
+    const baseDebt = (balance?.outstandingBalance ?? 0) + (balance?.pendingBalance ?? 0);
+    const interestDebt = interestByUserId.get(user.id) ?? 0;
+    const totalDebt = baseDebt + interestDebt;
+    const paidAmount = balance?.approvedBalance ?? 0;
+
+    // totalIssued = all fines issued (paid + unpaid) + interest
+    const totalIssued = totalDebt + paidAmount;
+
+    return {
+      user,
+      balance: balance ?? null,
+      interestTotal: interestDebt,
+      totalDebt,
+      paidAmount,
+      totalIssued,
+      role,
+      hasPending: userHasPending.has(user.id),
+      hasDisputed: userHasDisputed.has(user.id),
+    };
+  });
+
+  return {
+    season,
+    memberStats: stats,
+    totalIssued: aggIssued,
+    totalOwed: aggOwed,
+    totalPaid: aggPaid,
+    claimedPaymentsCount: claimedPayments.length,
+    pendingInterestRun: pendingRun,
+  };
+}
+
+export default function TeamOverview({
+  teamId,
+  isVisible,
+  revision,
+  onSeasonChange,
+  onMemberSelect,
+  userRole,
+  onOpenAdminApprovals,
+  onOpenAdminSettings,
+}: TeamOverviewProps) {
+  const [snapshot, setSnapshot] = useState<HoldSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [noSeason, setNoSeason] = useState(false);
-  const [seasonName, setSeasonName] = useState("");
-  const [memberStats, setMemberStats] = useState<MemberStat[]>([]);
-  const [totalIssued, setTotalIssued] = useState(0);
-  const [totalOwed, setTotalOwed] = useState(0);
-  const [totalPaid, setTotalPaid] = useState(0);
-  const [claimedPaymentsCount, setClaimedPaymentsCount] = useState(0);
-  const [pendingInterestRun, setPendingInterestRun] = useState<InterestRun | null>(null);
+  const completed = useRef<{ revision: number; time: number } | null>(null);
+  const inFlight = useRef<{ revision: number; request: Promise<HoldSnapshot> } | null>(null);
+  const isMounted = useRef(false);
 
-  const loadData = useCallback(async () => {
-    if (!teamId) {
-      setIsLoading(false);
+  const loadData = useCallback((force = false) => {
+    if (!force && completed.current?.revision === revision && Date.now() - completed.current.time < HOLD_FRESHNESS_MS) {
       return;
     }
+    if (inFlight.current?.revision === revision) return;
 
     setIsLoading(true);
     setErrorMessage(null);
-
-    try {
-      const [season, users, memberships] = await Promise.all([
-        getActiveSeason(teamId),
-        getUsers(),
-        getMemberships(teamId),
-      ]);
-
-      const membershipByUserId = new Map<string, Membership>();
-      for (const m of memberships) {
-        membershipByUserId.set(m.userId, m);
-      }
-
-      if (!season) {
-        setNoSeason(true);
-        setMemberStats([]);
-        setIsLoading(false);
-        return;
-      }
-
-      setNoSeason(false);
-      setSeasonName(season.name);
-
-      // Fetch season balances (authoritative source of truth), payments for reconciliation, interest charges, and claimed payments
-      const [seasonBalanceData, paymentsForReconciliation, interestCharges, claimedPayments, pendingRun] = await Promise.all([
-        getSeasonBalances(teamId, season.id),
-        getPaymentsForReconciliation(teamId),
-        getInterestChargesForSeason(teamId, season.id),
-        getClaimedPayments(teamId),
-        getPendingInterestRunForTeam(teamId),
-      ]);
-
-      // Count claimed payments for notification badge
-      setClaimedPaymentsCount(claimedPayments.length);
-      setPendingInterestRun(pendingRun);
-
-      // Build lookup for user balances
-      const balanceByUserId = new Map<string, UserSeasonBalance>();
-      for (const balance of seasonBalanceData) {
-        balanceByUserId.set(balance.userId, balance);
-      }
-
-      // Build lookup for user interest charges (excluding deleted ones)
-      const interestByUserId = new Map<string, number>();
-      for (const charge of interestCharges) {
-        if (charge.deletedAt) continue;
-        const current = interestByUserId.get(charge.userId) ?? 0;
-        interestByUserId.set(charge.userId, current + charge.amount);
-      }
-
-      // Build lookup for pending/disputed statuses
-      const userHasPending = new Set<string>();
-      const userHasDisputed = new Set<string>();
-      for (const payment of paymentsForReconciliation) {
-        if (payment.status === "pending") {
-          userHasPending.add(payment.userId);
-        }
-        if (payment.status === "disputed") {
-          userHasDisputed.add(payment.userId);
-        }
-      }
-
-      // Calculate team aggregates from member balances + interest charges
-      // This ensures consistency: totalIssued = totalOwed + totalPaid
-      let aggIssued = 0;
-      let aggOwed = 0;
-      let aggPaid = 0;
-      
-      // Sum all member balances
-      for (const balance of seasonBalanceData) {
-        aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance;
-        aggOwed += balance.outstandingBalance + balance.pendingBalance;
-        aggPaid += balance.approvedBalance;
-      }
-      
-      // Add unpaid interest charges to both issued and owed
-      for (const interestAmount of interestByUserId.values()) {
-        aggIssued += interestAmount;
-        aggOwed += interestAmount;
-      }
-
-      setTotalIssued(aggIssued);
-      setTotalOwed(aggOwed);
-      setTotalPaid(aggPaid);
-
-      const stats: MemberStat[] = users.map((user) => {
-        const balance = balanceByUserId.get(user.id);
-        const membership = membershipByUserId.get(user.id);
-        const role: MemberRole = membership?.role === "admin" ? "admin" : "member";
-
-        // totalDebt = outstanding + pending (both are unpaid) + unpaid interest charges
-        const baseDebt = (balance?.outstandingBalance ?? 0) + (balance?.pendingBalance ?? 0);
-        const interestDebt = interestByUserId.get(user.id) ?? 0;
-        const totalDebt = baseDebt + interestDebt;
-        const paidAmount = balance?.approvedBalance ?? 0;
-
-        // totalIssued = all fines issued (paid + unpaid) + interest
-        const totalIssued = totalDebt + paidAmount;
-
-        return {
-          user,
-          totalDebt,
-          paidAmount,
-          totalIssued,
-          role,
-          hasPending: userHasPending.has(user.id),
-          hasDisputed: userHasDisputed.has(user.id),
-        };
-      });
-
-      setMemberStats(stats);
-    } catch (error) {
+    const request = getHoldSnapshot(teamId, userRole);
+    inFlight.current = { revision, request };
+    void request.then((data) => {
+      if (!isMounted.current || inFlight.current?.request !== request) return;
+      completed.current = { revision, time: Date.now() };
+      setSnapshot(data);
+      onSeasonChange(data.season?.id ?? "");
+    }).catch((error: unknown) => {
+      if (!isMounted.current || inFlight.current?.request !== request) return;
+      completed.current = null;
       const message = error instanceof Error ? error.message : "Ukendt fejl";
       setErrorMessage(`Kunne ikke hente holdoversigt (${message}).`);
-    } finally {
+    }).finally(() => {
+      if (!isMounted.current || inFlight.current?.request !== request) return;
+      inFlight.current = null;
       setIsLoading(false);
-    }
-  }, [teamId]);
+    });
+  }, [onSeasonChange, revision, teamId, userRole]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
 
   useEffect(() => {
-    function refreshOnVisible(): void {
-      if (document.visibilityState === "visible") {
-        void loadData();
-      }
+    if (!isVisible) return;
+    loadData();
+
+    function refreshOnVisible() {
+      if (document.visibilityState === "visible") loadData();
     }
 
     document.addEventListener("visibilitychange", refreshOnVisible);
+    return () => document.removeEventListener("visibilitychange", refreshOnVisible);
+  }, [isVisible, loadData]);
 
-    return () => {
-      document.removeEventListener("visibilitychange", refreshOnVisible);
-    };
-  }, [loadData]);
-
+  const season = snapshot?.season ?? null;
+  const [totalIssued, totalOwed, totalPaid] = [snapshot?.totalIssued ?? 0, snapshot?.totalOwed ?? 0, snapshot?.totalPaid ?? 0];
+  const claimedPaymentsCount = snapshot?.claimedPaymentsCount ?? 0;
+  const pendingInterestRun = snapshot?.pendingInterestRun;
   const sortedMembers = useMemo(
-    () => [...memberStats].sort((a, b) => b.totalDebt - a.totalDebt),
-    [memberStats],
+    () => [...(snapshot?.memberStats ?? [])].sort((a, b) => b.totalDebt - a.totalDebt),
+    [snapshot],
   );
 
   const topIssuedMembers = useMemo(
-    () => [...memberStats].sort((a, b) => b.totalIssued - a.totalIssued),
-    [memberStats],
+    () => [...(snapshot?.memberStats ?? [])].sort((a, b) => b.totalIssued - a.totalIssued),
+    [snapshot],
   );
 
   return (
@@ -208,7 +249,7 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
         {canManageMembers(userRole ?? null) && (
           <button
             type="button"
-            onClick={() => void loadData()}
+            onClick={() => loadData(true)}
             disabled={isLoading}
             title="Genindlæs holdoversigt"
             style={{
@@ -224,10 +265,10 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
           </button>
         )}
       </div>
-      <p className="app-subtitle mb-6">{seasonName || "Holdets oversigt"}</p>
+      <p className="app-subtitle mb-6">{season?.name ?? "Holdets oversigt"}</p>
 
       {/* Payment claim notification badge for admins */}
-      {!isLoading && canApprovePayments(userRole ?? null) && claimedPaymentsCount > 0 && (
+      {canApprovePayments(userRole ?? null) && claimedPaymentsCount > 0 && (
         <div className="payment-claim-notification">
           <div className="payment-claim-notification__content">
             <span className="payment-claim-notification__badge">{claimedPaymentsCount}</span>
@@ -250,7 +291,7 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
       )}
 
       {/* Pending interest run notification for admins */}
-      {!isLoading && canManageInterestRuns(userRole ?? null) && pendingInterestRun && (
+      {canManageInterestRuns(userRole ?? null) && pendingInterestRun && (
         <div className="interest-run-notification">
           <div className="interest-run-notification__content">
             <span>📋</span>
@@ -268,11 +309,16 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
         </div>
       )}
 
-      {isLoading && <p className="status-note">Henter data...</p>}
+      {isLoading && <p className="status-note" role="status">{snapshot ? "Opdaterer holdoversigten…" : "Henter data..."}</p>}
 
-      {errorMessage && <p className="status-error">{errorMessage}</p>}
+      {errorMessage && (
+        <div>
+          <p className="status-error" role="alert">{snapshot ? "Viser senest hentede data. " : ""}{errorMessage}</p>
+          <button type="button" className="btn-secondary" onClick={() => loadData(true)}>Prøv igen</button>
+        </div>
+      )}
 
-      {!isLoading && !errorMessage && noSeason && (
+      {snapshot && !season && (
         <div className="empty-state py-8">
           <p className="text-4xl mb-3">📅</p>
           <p className="text-sm font-medium">Ingen aktiv sæson</p>
@@ -282,14 +328,14 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
         </div>
       )}
 
-      {!isLoading && !errorMessage && !noSeason && sortedMembers.length === 0 && (
+      {season && sortedMembers.length === 0 && (
         <div className="empty-state py-8">
           <p className="text-4xl mb-3">🏸</p>
           <p className="text-sm">Ingen medlemmer endnu.</p>
         </div>
       )}
 
-      {!isLoading && !errorMessage && !noSeason && sortedMembers.length > 0 && (
+      {season && sortedMembers.length > 0 && (
         <>
           {/* Bødekasse Saldo header card */}
           <div className="team-saldo-card">
@@ -370,7 +416,13 @@ export default function TeamOverview({ teamId, onMemberSelect, userRole, onOpenA
                     <button
                       type="button"
                       className="team-member-row"
-                      onClick={() => onMemberSelect(item.user.id, item.user.name)}
+                      onClick={() => onMemberSelect({
+                        userId: item.user.id,
+                        name: item.user.name,
+                        season,
+                        balance: item.balance,
+                        interestTotal: item.interestTotal,
+                      })}
                     >
                       <div className="team-member-row__left">
                         <div className="team-member-avatar">{initials || "👤"}</div>

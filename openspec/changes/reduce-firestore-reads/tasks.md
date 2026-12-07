@@ -3,8 +3,8 @@
 ## 1. Baseline and low-risk client changes
 
 - [ ] 1.1 Record query calls and returned documents for normal/admin Hold, Back, member detail, payment initiation and approval, and the scheduled job. Run a read-count fixture with the reference roster and compare against the recorded browser trace.
-- [ ] 1.2 Refactor the payment listener to deliver data to the payment screen. Verify that an approval updates the UI without a second history query or reads of unchanged related records.
-- [ ] 1.3 Reuse Hold's snapshot, season, and balance and deduplicate requests. Verify zero new Hold reads on a fresh Back, single refresh after expiry, retry after failure, and isolation on account and season changes.
+- [x] 1.2 Refactor the payment listener to deliver data to the payment screen. Verify that an approval updates the UI without a second history query or reads of unchanged related records.
+- [x] 1.3 Reuse Hold's snapshot, season, and balance and deduplicate requests. Verify zero new Hold reads on a fresh Back, single refresh after expiry, retry after failure, and isolation on account and season changes.
 
 ## 2. Verified member-season summaries
 

@@ -17,9 +17,10 @@ interface Props {
   teamId: string;
   actorId: string;
   userRole: Role | null;
+  onSeasonClosed: () => void;
 }
 
-export default function AdminSettings({ teamId, actorId, userRole }: Props) {
+export default function AdminSettings({ teamId, actorId, userRole, onSeasonClosed }: Props) {
   const [activeTab, setActiveTab] = useState<AdminTab>("payments");
 
   const showPayments = canApprovePayments(userRole);
@@ -104,7 +105,7 @@ export default function AdminSettings({ teamId, actorId, userRole }: Props) {
           <MemberManagement teamId={teamId} actorId={actorId} />
         )}
         {activeTab === "config" && showSeason && (
-          <TeamConfiguration teamId={teamId} actorId={actorId} />
+          <TeamConfiguration teamId={teamId} actorId={actorId} onSeasonClosed={onSeasonClosed} />
         )}
         {activeTab === "interest" && showInterest && (
           <AdminInterestCharges teamId={teamId} userRole={userRole} userId={actorId} />

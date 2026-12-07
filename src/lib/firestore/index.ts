@@ -50,6 +50,7 @@ export {
 export {
   getFines,
   getFinesForUser,
+  subscribeToFinesForUser,
   getFine,
   assignFine,
   assignFineWithPayment,
@@ -79,6 +80,7 @@ export {
 
 export {
   getInterestChargesForUser,
+  subscribeToInterestChargesForUser,
   getInterestChargesForSeason,
   getInterestCharges,
   getInterestCharge,

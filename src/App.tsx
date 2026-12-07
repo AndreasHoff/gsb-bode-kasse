@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { User as FirebaseUser } from "firebase/auth";
 import patchNotesMarkdown from "../docs/PATCH_NOTES.md?raw";
 import { VersionBadge } from "patch-notes";
-import TeamOverview from "./features/overview/TeamOverview";
+import TeamOverview, { type SelectedMember } from "./features/overview/TeamOverview";
 import FineRulesCatalog from "./features/fine-rules/FineRulesCatalog";
 import AssignFine from "./features/fines/AssignFine";
 import AwardTournamentCredit from "./features/credits/AwardTournamentCredit";
@@ -32,7 +32,6 @@ import {
   getTeams,
   bulkSoftDeleteFines,
   upsertMembership,
-  getActiveSeason,
 } from "./lib/firestore";
 import type { Role, Membership } from "./types/domain";
 import "./App.css";
@@ -65,10 +64,10 @@ function App() {
   const [userRole, setUserRole] = useState<Role | null>(null);
   const [membership, setMembership] = useState<Membership | null>(null);
   const [userId, setUserId] = useState("");
-  const [viewingMember, setViewingMember] = useState<{
-    userId: string;
-    name: string;
-  } | null>(null);
+  const [viewingMember, setViewingMember] = useState<SelectedMember | null>(null);
+  const [holdRevision, setHoldRevision] = useState(0);
+  const [seasonRevision, setSeasonRevision] = useState(0);
+  const invalidateHold = useCallback(() => setHoldRevision((revision) => revision + 1), []);
   const [lastAssignedFines, setLastAssignedFines] = useState<{
     teamId: string;
     fineIds: string[];
@@ -121,9 +120,12 @@ function App() {
       }
 
       setAuthError(null);
+      setViewingMember(null);
+      setActiveSeasonId("");
 
       if (!user) {
         setStatus("signed-out");
+        setActiveTab("overview");
         setDisplayName("");
         setUserEmail("");
         setTeamId("");
@@ -256,34 +258,11 @@ function App() {
     window.localStorage.setItem(THEME_STORAGE_KEY, colorTheme);
   }, [colorTheme]);
 
-  useEffect(() => {
-    if (!teamId) {
-      setActiveSeasonId("");
-      return;
-    }
-
-    let isAlive = true;
-
-    const loadActiveSeason = async () => {
-      try {
-        const season = await getActiveSeason(teamId);
-        if (isAlive) {
-          setActiveSeasonId(season?.id || "");
-        }
-      } catch (error) {
-        console.error("[app] Failed to load active season:", error);
-        if (isAlive) {
-          setActiveSeasonId("");
-        }
-      }
-    };
-
-    void loadActiveSeason();
-
-    return () => {
-      isAlive = false;
-    };
-  }, [teamId]);
+  function selectTab(tab: Tab) {
+    if (activeTab === "settings" && tab !== "settings") invalidateHold();
+    setViewingMember(null);
+    setActiveTab(tab);
+  }
 
   //const appVersion = getCurrentVersionFromPatchNotes(patchNotesMarkdown);
 
@@ -295,6 +274,7 @@ function App() {
     setIsUndoingAssign(true);
     try {
       await bulkSoftDeleteFines(lastAssignedFines.teamId, lastAssignedFines.fineIds, userId);
+      invalidateHold();
       setLastAssignedFines(null);
     } catch (error) {
       console.error("[fines] Undo assign failed", error);
@@ -489,8 +469,7 @@ function App() {
                 key={item.tab}
                 type="button"
                 onClick={() => {
-                  setActiveTab(item.tab);
-                  setViewingMember(null);
+                  selectTab(item.tab);
                   setIsSideMenuOpen(false);
                 }}
                 className={`app-side-menu__button ${
@@ -529,7 +508,7 @@ function App() {
             <p className="app-title app-title--compact">GSB Bødekasse</p>
             <VersionBadge
               version={getCurrentVersionFromPatchNotes(patchNotesMarkdown)}
-              onClick={() => setActiveTab("patch-notes")}
+              onClick={() => selectTab("patch-notes")}
               title="Se patchnoter"
               className="app-version-link"
             />
@@ -570,25 +549,32 @@ function App() {
         )}
         {viewingMember && (
           <MemberProfile
+            key={JSON.stringify([teamId, viewingMember.season.id, viewingMember.userId])}
             userId={viewingMember.userId}
             userName={viewingMember.name}
             teamId={teamId}
             actorId={userId}
             actorRole={userRole}
+            initialSeason={viewingMember.season}
+            initialBalance={viewingMember.balance}
+            initialInterestTotal={viewingMember.interestTotal}
+            onDataChanged={invalidateHold}
             onBack={() => setViewingMember(null)}
           />
         )}
-        {!viewingMember && activeTab === "overview" && (
+        <div hidden={Boolean(viewingMember) || activeTab !== "overview"}>
           <TeamOverview
+            key={JSON.stringify([userId, teamId, userRole, seasonRevision])}
             teamId={teamId}
             userRole={userRole}
-            onOpenAdminApprovals={() => setActiveTab("settings")}
-            onOpenAdminSettings={() => setActiveTab("settings")}
-            onMemberSelect={(memberId, memberName) => {
-              setViewingMember({ userId: memberId, name: memberName });
-            }}
+            isVisible={!viewingMember && activeTab === "overview"}
+            revision={holdRevision}
+            onSeasonChange={setActiveSeasonId}
+            onOpenAdminApprovals={() => selectTab("settings")}
+            onOpenAdminSettings={() => selectTab("settings")}
+            onMemberSelect={setViewingMember}
           />
-        )}
+        </div>
         {!viewingMember && activeTab === "assign-fine" && (
           <div>
             {/* Mode toggle */}
@@ -638,6 +624,7 @@ function App() {
                 actorId={userId}
                 actorRole={userRole}
                 onAssigned={({ fineIds, memberNames }) => {
+                  invalidateHold();
                   setLastAssignedFines({
                     teamId,
                     fineIds,
@@ -654,6 +641,7 @@ function App() {
                 actorId={userId}
                 actorRole={userRole}
                 onAwarded={({ memberName }) => {
+                  invalidateHold();
                   setLastAssignedFines({
                     teamId,
                     fineIds: [],
@@ -670,7 +658,11 @@ function App() {
             teamId={teamId}
             email={userEmail}
             displayName={displayName}
-            onNameChange={setDisplayName}
+            onNameChange={(name) => {
+              setDisplayName(name);
+              invalidateHold();
+            }}
+            onPaymentRegistered={invalidateHold}
           />
         )}
         {!viewingMember && activeTab === "fine-rules" && (
@@ -693,6 +685,10 @@ function App() {
             teamId={teamId}
             actorId={userId}
             userRole={userRole}
+            onSeasonClosed={() => {
+              setActiveSeasonId("");
+              setSeasonRevision((revision) => revision + 1);
+            }}
           />
         )}
 
@@ -718,10 +714,7 @@ function App() {
       <BottomNavbar
         items={bottomNavbarItems}
         activeTab={activeTab}
-        onTabChange={(tab) => {
-          setViewingMember(null);
-          setActiveTab(tab);
-        }}
+        onTabChange={selectTab}
       />
     </div>
   );
