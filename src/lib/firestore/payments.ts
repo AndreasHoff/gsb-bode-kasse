@@ -1,4 +1,4 @@
-import { getDocs, getDoc, doc, setDoc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
+import { getCountFromServer, getDocs, getDoc, doc, setDoc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
 import { paymentsCol, paymentDoc, activityLogCol } from "./refs";
 import type { Payment, ActivityLog } from "../../types/domain";
@@ -586,6 +586,12 @@ export async function getClaimedPayments(teamId: string): Promise<Payment[]> {
   const q = query(paymentsCol(teamId), where("status", "==", "claimed"));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data());
+}
+
+export async function getClaimedPaymentCount(teamId: string): Promise<number> {
+  const claimedPayments = query(paymentsCol(teamId), where("status", "==", "claimed"));
+  const snapshot = await getCountFromServer(claimedPayments);
+  return snapshot.data().count;
 }
 
 /**

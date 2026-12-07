@@ -8,7 +8,10 @@
 
 ## 2. Verified member-season summaries
 
-- [ ] 2.1 Inventory all financial writers and define a stable, versioned member-season projection. Verify fixture tables for status precedence, interest accounting, credit, operator permissions, and legacy duplicates.
+- [x] 2.0 Remove Hold's payment history query using season pending balances. Verify the badge from balance data and verify the admin count can finish after the roster appears.
+- [x] 2.1a Inventory financial writers and add a read-only candidate audit. Verify deterministic member-season totals for overlapping payments, shared fines, credits, deleted charges, and legacy duplicates.
+
+- [ ] 2.1 Define the persisted, versioned projection and readiness contract. Verify operator and client permissions and check the candidate audit against existing records.
 - [ ] 2.2 Maintain the projection in authoritative mutations with retries and concurrency handling. Run transaction tests for simultaneous state changes, rollback, mixed payments, refunds, interest deletion, and repeated operations.
 - [ ] 2.3 Build a resumable dry-run and backfill with readiness checks. Compare each season's totals to the canonical records before enabling the new read path. Verify that rerunning produces the same result and that concurrent changes are reconciled.
 - [ ] 2.4 Switch Hold to the scoped roster and verified summaries. Verify the 90-document budget for the reference fixture, no global queries, authorized badges loaded separately, and a working fallback for unverified seasons.

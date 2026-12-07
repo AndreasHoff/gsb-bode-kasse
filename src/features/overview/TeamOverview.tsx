@@ -4,11 +4,10 @@ import {
   getMemberships,
   getUsers,
   getSeasonBalances,
-  getPaymentsForReconciliation,
+  getClaimedPaymentCount,
   getInterestChargesForSeason,
   getPendingInterestRunForTeam,
 } from "../../lib/firestore";
-import { getClaimedPayments } from "../../lib/firestore/payments";
 import { formatAmount } from "../../lib/utils";
 import { canManageMembers, canApprovePayments, canManageInterestRuns } from "../../lib/permissions";
 import type { Membership, User, Role, UserSeasonBalance, InterestRun, Season } from "../../types/domain";
@@ -45,8 +44,7 @@ type MemberStat = {
   paidAmount: number;
   totalIssued: number;
   role: MemberRole;
-  hasPending?: boolean;
-  hasDisputed?: boolean;
+  hasPending: boolean;
 };
 
 type HoldSnapshot = {
@@ -55,11 +53,9 @@ type HoldSnapshot = {
   totalIssued: number;
   totalOwed: number;
   totalPaid: number;
-  claimedPaymentsCount: number;
-  pendingInterestRun: InterestRun | null;
 };
 
-async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<HoldSnapshot> {
+async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
   const [season, users, memberships] = await Promise.all([
     getActiveSeason(teamId),
     getUsers(),
@@ -72,16 +68,12 @@ async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<
   }
 
   if (!season) {
-    return { season: null, memberStats: [], totalIssued: 0, totalOwed: 0, totalPaid: 0, claimedPaymentsCount: 0, pendingInterestRun: null };
+    return { season: null, memberStats: [], totalIssued: 0, totalOwed: 0, totalPaid: 0 };
   }
 
-  // Fetch season balances (authoritative source of truth), payments for reconciliation, interest charges, and claimed payments
-  const [seasonBalanceData, paymentsForReconciliation, interestCharges, claimedPayments, pendingRun] = await Promise.all([
+  const [seasonBalanceData, interestCharges] = await Promise.all([
     getSeasonBalances(teamId, season.id),
-    getPaymentsForReconciliation(teamId),
     getInterestChargesForSeason(teamId, season.id),
-    canApprovePayments(userRole ?? null) ? getClaimedPayments(teamId) : [],
-    canManageInterestRuns(userRole ?? null) ? getPendingInterestRunForTeam(teamId) : null,
   ]);
 
   // Build lookup for user balances
@@ -96,18 +88,6 @@ async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<
     if (charge.deletedAt) continue;
     const current = interestByUserId.get(charge.userId) ?? 0;
     interestByUserId.set(charge.userId, current + charge.amount);
-  }
-
-  // Build lookup for pending/disputed statuses
-  const userHasPending = new Set<string>();
-  const userHasDisputed = new Set<string>();
-  for (const payment of paymentsForReconciliation) {
-    if (payment.status === "pending") {
-      userHasPending.add(payment.userId);
-    }
-    if (payment.status === "disputed") {
-      userHasDisputed.add(payment.userId);
-    }
   }
 
   // Calculate team aggregates from member balances + interest charges
@@ -151,8 +131,7 @@ async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<
       paidAmount,
       totalIssued,
       role,
-      hasPending: userHasPending.has(user.id),
-      hasDisputed: userHasDisputed.has(user.id),
+      hasPending: (balance?.pendingBalance ?? 0) > 0,
     };
   });
 
@@ -162,8 +141,6 @@ async function getHoldSnapshot(teamId: string, userRole?: Role | null): Promise<
     totalIssued: aggIssued,
     totalOwed: aggOwed,
     totalPaid: aggPaid,
-    claimedPaymentsCount: claimedPayments.length,
-    pendingInterestRun: pendingRun,
   };
 }
 
@@ -178,11 +155,14 @@ export default function TeamOverview({
   onOpenAdminSettings,
 }: TeamOverviewProps) {
   const [snapshot, setSnapshot] = useState<HoldSnapshot | null>(null);
+  const [claimedPaymentsCount, setClaimedPaymentsCount] = useState(0);
+  const [pendingInterestRun, setPendingInterestRun] = useState<InterestRun | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const completed = useRef<{ revision: number; time: number } | null>(null);
   const inFlight = useRef<{ revision: number; request: Promise<HoldSnapshot> } | null>(null);
   const isMounted = useRef(false);
+  const latestRequest = useRef<Promise<HoldSnapshot> | null>(null);
 
   const loadData = useCallback((force = false) => {
     if (!force && completed.current?.revision === revision && Date.now() - completed.current.time < HOLD_FRESHNESS_MS) {
@@ -192,13 +172,33 @@ export default function TeamOverview({
 
     setIsLoading(true);
     setErrorMessage(null);
-    const request = getHoldSnapshot(teamId, userRole);
+    const request = getHoldSnapshot(teamId);
     inFlight.current = { revision, request };
+    latestRequest.current = request;
     void request.then((data) => {
       if (!isMounted.current || inFlight.current?.request !== request) return;
       completed.current = { revision, time: Date.now() };
       setSnapshot(data);
       onSeasonChange(data.season?.id ?? "");
+
+      setClaimedPaymentsCount(0);
+      setPendingInterestRun(null);
+      if (!data.season) return;
+
+      function isCurrentRequest() {
+        return isMounted.current && latestRequest.current === request;
+      }
+
+      if (canApprovePayments(userRole ?? null)) {
+        void getClaimedPaymentCount(teamId).then((count) => {
+          if (isCurrentRequest()) setClaimedPaymentsCount(count);
+        }).catch((error: unknown) => console.warn("[hold] Could not load claimed payment count", error));
+      }
+      if (canManageInterestRuns(userRole ?? null)) {
+        void getPendingInterestRunForTeam(teamId).then((run) => {
+          if (isCurrentRequest()) setPendingInterestRun(run);
+        }).catch((error: unknown) => console.warn("[hold] Could not load pending interest run", error));
+      }
     }).catch((error: unknown) => {
       if (!isMounted.current || inFlight.current?.request !== request) return;
       completed.current = null;
@@ -230,8 +230,6 @@ export default function TeamOverview({
 
   const season = snapshot?.season ?? null;
   const [totalIssued, totalOwed, totalPaid] = [snapshot?.totalIssued ?? 0, snapshot?.totalOwed ?? 0, snapshot?.totalPaid ?? 0];
-  const claimedPaymentsCount = snapshot?.claimedPaymentsCount ?? 0;
-  const pendingInterestRun = snapshot?.pendingInterestRun;
   const sortedMembers = useMemo(
     () => [...(snapshot?.memberStats ?? [])].sort((a, b) => b.totalDebt - a.totalDebt),
     [snapshot],

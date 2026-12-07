@@ -10,19 +10,18 @@ const firestore = vi.hoisted(() => ({
   getMemberships: vi.fn(),
   getSeasonBalances: vi.fn(),
   getPaymentsForReconciliation: vi.fn(),
+  getClaimedPaymentCount: vi.fn(),
   getInterestChargesForSeason: vi.fn(),
   getPendingInterestRunForTeam: vi.fn(),
 }));
-const getClaimedPayments = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/firestore", () => firestore);
-vi.mock("../../lib/firestore/payments", () => ({ getClaimedPayments }));
 
 const season = { id: "season-1", name: "Sæson 26/27" } satisfies Pick<Season, "id" | "name">;
 const balance = {
   userId: "member-1", outstandingBalance: 50, pendingBalance: 0, approvedBalance: 25,
 };
 
-function renderHold() {
+function renderHold(userRole: "member" | "admin" = "member") {
   const onMemberSelect = vi.fn();
   const onSeasonChange = vi.fn();
   const view = (isVisible: boolean, teamId = "team-1", revision = 0) => (
@@ -31,7 +30,7 @@ function renderHold() {
         <TeamOverview
           key={teamId}
           teamId={teamId}
-          userRole="member"
+          userRole={userRole}
           revision={revision}
           isVisible={isVisible}
           onSeasonChange={onSeasonChange}
@@ -53,7 +52,7 @@ describe("Hold snapshot", () => {
     firestore.getPaymentsForReconciliation.mockResolvedValue([]);
     firestore.getInterestChargesForSeason.mockResolvedValue([{ userId: "member-1", amount: 5 }]);
     firestore.getPendingInterestRunForTeam.mockResolvedValue(null);
-    getClaimedPayments.mockResolvedValue([]);
+    firestore.getClaimedPaymentCount.mockResolvedValue(0);
   });
 
   it("reuses Hold on Back and passes the existing balance and season to the profile", async () => {
@@ -65,10 +64,33 @@ describe("Hold snapshot", () => {
     rerender(view(true));
     expect(screen.getByRole("button", { name: /Spiller En/ })).toBeVisible();
     expect(firestore.getActiveSeason).toHaveBeenCalledTimes(1);
-    expect(firestore.getPaymentsForReconciliation).toHaveBeenCalledTimes(1);
+    expect(firestore.getPaymentsForReconciliation).not.toHaveBeenCalled();
     expect(firestore.getInterestChargesForSeason).toHaveBeenCalledTimes(1);
     expect(firestore.getPendingInterestRunForTeam).not.toHaveBeenCalled();
-    expect(getClaimedPayments).not.toHaveBeenCalled();
+    expect(firestore.getClaimedPaymentCount).not.toHaveBeenCalled();
+  });
+
+  it("uses the season balance for pending badges without loading payment history", async () => {
+    firestore.getSeasonBalances.mockResolvedValue([{ ...balance, pendingBalance: 25 }]);
+    renderHold();
+
+    expect(await screen.findByRole("button", { name: /Spiller En Afventer/ })).toBeVisible();
+    expect(firestore.getPaymentsForReconciliation).not.toHaveBeenCalled();
+  });
+
+  it("shows the roster while the admin payment count is loading", async () => {
+    let resolveCount!: (value: number) => void;
+    firestore.getClaimedPaymentCount.mockImplementationOnce(() => new Promise((resolve) => { resolveCount = resolve; }));
+    renderHold("admin");
+
+    expect(await screen.findByRole("button", { name: /Spiller En/ })).toBeVisible();
+    expect(firestore.getClaimedPaymentCount).toHaveBeenCalledWith("team-1");
+    expect(firestore.getClaimedPaymentCount).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/betalinger afventer godkendelse/)).not.toBeInTheDocument();
+
+    await act(async () => { resolveCount(2); });
+    expect(screen.getByText("2 betalinger afventer godkendelse")).toBeVisible();
+    expect(firestore.getPaymentsForReconciliation).not.toHaveBeenCalled();
   });
 
   it("refreshes the expired snapshot once and keeps it visible when retrying a failure", async () => {
@@ -87,7 +109,7 @@ describe("Hold snapshot", () => {
       expect(screen.getByRole("button", { name: /Spiller En/ })).toBeVisible();
       expect(firestore.getActiveSeason).toHaveBeenCalledTimes(2);
       fireEvent.click(screen.getByRole("button", { name: "Prøv igen" }));
-      await waitFor(() => expect(firestore.getPaymentsForReconciliation).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(firestore.getSeasonBalances).toHaveBeenCalledTimes(2));
     } finally {
       now.mockRestore();
     }

@@ -72,6 +72,7 @@ export {
   approvePayment,
   disputePayment,
   getPendingPayments,
+  getClaimedPaymentCount,
   getApprovedPayments,
   getPaymentsForReconciliation,
   refundPayment,

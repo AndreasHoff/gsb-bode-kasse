@@ -36,8 +36,8 @@ The payment screen SHALL use the payment snapshot to update status without repea
 - **THEN** visible amounts and statuses update without refetching unchanged fines, interest charges, team settings, or payment history
 
 #### Scenario: Member opens Pay or History
-- **WHEN** the member opens Pay with a payable fine or interest charge from an earlier season
-- **THEN** the item is available under existing eligibility rules and settled history is fetched only when requested
+- **WHEN** the member opens Pay or History with records from more than one season
+- **THEN** the app preserves the existing display scope and active-season fine rule for payment initiation, and loads settled detail only when requested
 
 #### Scenario: Selected obligations change concurrently
 - **WHEN** an item is paid, removed, or becomes ineligible before initiation commits
