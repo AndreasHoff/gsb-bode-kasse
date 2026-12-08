@@ -9,9 +9,10 @@ import { formatRelativeTime } from "../../lib/utils";
 interface Props {
   teamId: string;
   actorId: string;
+  onSeasonClosed: () => void;
 }
 
-export default function TeamConfiguration({ teamId, actorId }: Props) {
+export default function TeamConfiguration({ teamId, actorId, onSeasonClosed }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +82,7 @@ export default function TeamConfiguration({ teamId, actorId }: Props) {
     setError(null);
     try {
       await closeSeason(teamId, season.id, actorId);
+      onSeasonClosed();
       setSeason(null);
       setShowConfirmClose(false);
     } catch {

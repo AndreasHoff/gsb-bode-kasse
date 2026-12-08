@@ -3,6 +3,7 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { defineSecret } from "firebase-functions/params";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
+import { chargeMemberInterest, getInterestPeriod } from "./daily-interest";
 
 initializeApp();
 
@@ -705,295 +706,39 @@ export const chargeOutstandingFineInterest = onSchedule(
     region: "europe-west1",
     timeZone: "Europe/Copenhagen",
   },
-  async (_context) => {
+  async (event) => {
     const db = getFirestore();
-    console.log("[chargeOutstandingFineInterest] Starting daily interest processing", {
-      timestamp: new Date().toISOString(),
-    });
-
-    const today = new Date();
-    // Format date in Europe/Copenhagen timezone (not UTC) to match Cloud Scheduler's timezone
-    const todayIso = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Europe/Copenhagen",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(today); // YYYY-MM-DD in Copenhagen time
-
-    // Calculate previous month in Copenhagen timezone (bug fix: use Copenhagen tz, not UTC)
-    const copenhagenDateStr = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Europe/Copenhagen",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(today);
-    const [year, month] = copenhagenDateStr.split("-").map(Number);
-    const prevMonthDate =
-      month === 1 ? new Date(year - 1, 11, 1) : new Date(year, month - 2, 1);
-    const previousMonthStr = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, "0")}`;
-
-    let membersChargedCount = 0;
-    let chargesCreatedCount = 0;
+    const period = getInterestPeriod(event.scheduleTime ? new Date(event.scheduleTime) : new Date());
     const errors: string[] = [];
+    let chargesCreated = 0;
 
-    try {
-      // 1. Get all teams
-      const teamsSnap = await db.collection("teams").get();
-      const teams = teamsSnap.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+    const teams = await db.collection("teams").get();
+    for (const { ref: team } of teams.docs) {
+      try {
+        const seasons = await team.collection("seasons").where("isActive", "==", true).limit(1).get();
+        const season = seasons.docs[0];
+        if (!season) continue;
 
-      console.log(`[chargeOutstandingFineInterest] Processing ${teams.length} teams`);
+        const runs = await team.collection("interestRuns").where("month", "==", period.month)
+          .where("status", "==", "approved").get();
+        const run = runs.docs.find((entry) => entry.get("seasonId") === season.id);
+        if (!run) continue;
 
-      for (const team of teams) {
-        const teamId = team.id;
-
-        try {
-          // Get active season for this team
-          const seasonSnap = await db
-            .collection("teams")
-            .doc(teamId)
-            .collection("seasons")
-            .where("isActive", "==", true)
-            .get();
-
-          if (seasonSnap.empty) {
-            console.log(
-              `[chargeOutstandingFineInterest] No active season for team ${teamId}`,
-            );
-            continue;
+        const candidates = new Set((run.get("candidateUserIds") as string[] | undefined) ?? []);
+        const excluded = new Set((run.get("excludedUserIds") as string[] | undefined) ?? []);
+        for (const userId of candidates) {
+          if (excluded.has(userId)) continue;
+          try {
+            if (await chargeMemberInterest(db, team, season.id, run.ref, userId, period)) chargesCreated++;
+          } catch (error) {
+            errors.push(`Member ${userId}, team ${team.id}: ${error instanceof Error ? error.message : String(error)}`);
           }
-
-          const seasonId = seasonSnap.docs[0].id;
-
-          // NEW: Check if an approved InterestRun exists for previousMonth
-          const approvedRunSnap = await db
-            .collection("teams")
-            .doc(teamId)
-            .collection("interestRuns")
-            .where("month", "==", previousMonthStr)
-            .where("status", "==", "approved")
-            .get();
-
-          if (approvedRunSnap.empty) {
-            console.log(
-              `[chargeOutstandingFineInterest] No approved InterestRun for team ${teamId}, month ${previousMonthStr} — skipping`,
-            );
-            continue;
-          }
-
-          const approvedRun = approvedRunSnap.docs[0].data() as {
-            candidateUserIds: string[];
-            excludedUserIds: string[];
-          };
-
-          const eligibleUserIds = approvedRun.candidateUserIds.filter(
-            (uid: string) => !(approvedRun.excludedUserIds ?? []).includes(uid),
-          );
-
-          if (eligibleUserIds.length === 0) {
-            console.log(
-              `[chargeOutstandingFineInterest] No eligible users after exclusions for team ${teamId}`,
-            );
-            continue;
-          }
-
-          // OPTIMIZATION: Fetch all payments for this team once, reuse for all members
-          const allPaymentsSnap = await db
-            .collection("teams")
-            .doc(teamId)
-            .collection("payments")
-            .get();
-          const allPayments = allPaymentsSnap.docs.map((doc) => doc.data());
-
-          console.log(
-            `[chargeOutstandingFineInterest] Processing ${eligibleUserIds.length} eligible members in team ${teamId}`,
-          );
-
-          // 2. For each eligible member, check for unpaid fines from the previous month
-          for (const userId of eligibleUserIds) {
-            try {
-              // Check if deterministic charge already exists for today (idempotent)
-              const deterministicId = `${teamId}_${userId}_${previousMonthStr}_${todayIso}`;
-              const existingChargeSnap = await db
-                .collection("teams")
-                .doc(teamId)
-                .collection("interestCharges")
-                .doc(deterministicId)
-                .get();
-
-              if (existingChargeSnap.exists) {
-                console.log(
-                  `[chargeOutstandingFineInterest] Interest already charged for user ${userId}, date ${todayIso}, team ${teamId}`,
-                );
-                continue;
-              }
-
-              // Get all fines for this user
-              const finesSnap = await db
-                .collection("teams")
-                .doc(teamId)
-                .collection("fines")
-                .where("assignedTo", "array-contains", userId)
-                .where("seasonId", "==", seasonId)
-                .get();
-
-              // Filter: non-deleted, amount > 0, from previousMonth (Copenhagen timezone)
-              const qualifyingFineIds: string[] = [];
-              for (const fineDoc of finesSnap.docs) {
-                const fine = fineDoc.data() as Record<string, unknown>;
-                if (fine.deletedAt) continue;
-                if ((fine.amount as number) <= 0) continue;
-
-                const createdAt = fine.createdAt as { toDate: () => Date };
-                const fineCreatedMonth = new Intl.DateTimeFormat("en-CA", {
-                  timeZone: "Europe/Copenhagen",
-                  year: "numeric",
-                  month: "2-digit",
-                  day: "2-digit",
-                })
-                  .format(createdAt.toDate())
-                  .substring(0, 7);
-
-                if (fineCreatedMonth !== previousMonthStr) continue;
-
-                // Check if blocked by payment
-                const fineId = fineDoc.id;
-                const blockingPayment = allPayments.find((p) => {
-                  const fineIds = (p.fineIds as string[] | undefined) ?? [];
-                  const legacyFineId = (p.fineId as string | undefined) ?? "";
-                  const coversThisFine =
-                    fineIds.includes(fineId) || legacyFineId === fineId;
-                  if (!coversThisFine) return false;
-                  const status = (p.status as string) ?? "";
-                  return (
-                    status === "pending" ||
-                    status === "claimed" ||
-                    status === "approved"
-                  );
-                });
-
-                if (!blockingPayment) {
-                  qualifyingFineIds.push(fineId);
-                }
-              }
-
-              if (qualifyingFineIds.length === 0) {
-                continue;
-              }
-
-              // 4. Create InterestCharge atomically with ActivityLog
-              const batch = db.batch();
-
-              const chargeRef = db
-                .collection("teams")
-                .doc(teamId)
-                .collection("interestCharges")
-                .doc(deterministicId);
-
-              const charge = {
-                userId,
-                teamId,
-                seasonId,
-                amount: 5,
-                chargedOn: todayIso,
-                month: previousMonthStr,
-                triggeringFineIds: qualifyingFineIds,
-                reason: "monthly_outstanding_fine_interest",
-                createdAt: new Date(),
-              };
-
-              batch.set(chargeRef, charge);
-
-              // Add ActivityLog entry
-              const logRef = db
-                .collection("teams")
-                .doc(teamId)
-                .collection("activityLog")
-                .doc();
-
-              const logEntry = {
-                teamId,
-                actorId: "system",
-                action: "interest.charged",
-                entityType: "interestCharge",
-                entityId: deterministicId,
-                metadata: {
-                  userId,
-                  amount: 5,
-                  chargedOn: todayIso,
-                  month: previousMonthStr,
-                  triggeringFineIds: qualifyingFineIds,
-                },
-                createdAt: new Date(),
-              };
-
-              batch.set(logRef, logEntry);
-
-              await batch.commit();
-
-              // Update UserSeasonBalance.interestBalance (+5)
-              try {
-                const balanceSnap = await db
-                  .collection("teams")
-                  .doc(teamId)
-                  .collection("userSeasonBalances")
-                  .where("userId", "==", userId)
-                  .where("seasonId", "==", seasonId)
-                  .get();
-
-                if (!balanceSnap.empty) {
-                  const balanceDoc = balanceSnap.docs[0];
-                  const currentBalance = balanceDoc.data() as Record<string, unknown>;
-                  const currentInterestBalance = (currentBalance.interestBalance as number) ?? 0;
-                  await balanceDoc.ref.update({
-                    interestBalance: currentInterestBalance + 5,
-                    updatedAt: new Date(),
-                  });
-                }
-              } catch (balanceError) {
-                console.warn(
-                  `[chargeOutstandingFineInterest] Could not update interestBalance for user ${userId}: ${balanceError}`,
-                );
-              }
-
-              chargesCreatedCount++;
-              membersChargedCount++;
-
-              console.log(
-                `[chargeOutstandingFineInterest] Created interest charge for user ${userId}, team ${teamId}`,
-              );
-            } catch (memberError) {
-              const errorMsg = `Error processing member ${userId} in team ${teamId}: ${
-                memberError instanceof Error ? memberError.message : String(memberError)
-              }`;
-              console.error(errorMsg);
-              errors.push(errorMsg);
-            }
-          }
-        } catch (teamError) {
-          const errorMsg = `Error processing team ${teamId}: ${
-            teamError instanceof Error ? teamError.message : String(teamError)
-          }`;
-          console.error(errorMsg);
-          errors.push(errorMsg);
         }
+      } catch (error) {
+        errors.push(`Team ${team.id}: ${error instanceof Error ? error.message : String(error)}`);
       }
-
-      console.log("[chargeOutstandingFineInterest] Completed", {
-        membersChargedCount,
-        chargesCreatedCount,
-        errorsCount: errors.length,
-        timestamp: new Date().toISOString(),
-      });
-
-      if (errors.length > 0) {
-        console.warn("[chargeOutstandingFineInterest] Errors occurred:", errors);
-      }
-    } catch (error) {
-      console.error("[chargeOutstandingFineInterest] Fatal error:", error);
-      throw error;
     }
+    console.log("[chargeOutstandingFineInterest] Completed", { chargesCreated, errorsCount: errors.length });
+    if (errors.length > 0) console.error("[chargeOutstandingFineInterest] Errors occurred", errors);
   },
 );

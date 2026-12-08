@@ -4,6 +4,7 @@ import {
   doc,
   writeBatch,
   query,
+  limit,
   where,
   updateDoc,
 } from "firebase/firestore";
@@ -41,7 +42,7 @@ export async function getInterestRunForMonth(
 export async function getPendingInterestRunForTeam(
   teamId: string,
 ): Promise<InterestRun | null> {
-  const q = query(interestRunsCol(teamId), where("status", "==", "pending_review"));
+  const q = query(interestRunsCol(teamId), where("status", "==", "pending_review"), limit(1));
   const snap = await getDocs(q);
   if (snap.empty) return null;
   return snap.docs[0].data();

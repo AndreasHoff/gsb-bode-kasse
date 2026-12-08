@@ -6,7 +6,7 @@ export { logActivity, getActivityLogEntries } from "./activityLog";
 
 export { getTeam, createTeam, getTeams } from "./teams";
 
-export { getUserProfile, getUsers, ensureUserProfile, updateUserProfile, resetUserFinancialTotals, wipeFineDataForTeam } from "./users";
+export { getUserProfile, getUsers, getUsersByIds, ensureUserProfile, updateUserProfile, resetUserFinancialTotals, wipeFineDataForTeam } from "./users";
 
 export {
   getMemberships,
@@ -50,6 +50,7 @@ export {
 export {
   getFines,
   getFinesForUser,
+  subscribeToFinesForUser,
   getFine,
   assignFine,
   assignFineWithPayment,
@@ -71,6 +72,7 @@ export {
   approvePayment,
   disputePayment,
   getPendingPayments,
+  getClaimedPaymentCount,
   getApprovedPayments,
   getPaymentsForReconciliation,
   refundPayment,
@@ -79,6 +81,7 @@ export {
 
 export {
   getInterestChargesForUser,
+  subscribeToInterestChargesForUser,
   getInterestChargesForSeason,
   getInterestCharges,
   getInterestCharge,

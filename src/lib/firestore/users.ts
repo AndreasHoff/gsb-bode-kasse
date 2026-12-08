@@ -1,4 +1,4 @@
-import { getDoc, getDocs, setDoc, writeBatch } from "firebase/firestore";
+import { documentId, getDoc, getDocs, query, setDoc, where, writeBatch } from "firebase/firestore";
 import { usersCol } from "./refs";
 import { userDoc } from "./refs";
 import type { User } from "../../types/domain";
@@ -12,6 +12,16 @@ export async function getUserProfile(userId: string): Promise<User | null> {
 export async function getUsers(): Promise<User[]> {
   const snap = await getDocs(usersCol());
   return snap.docs.map((doc) => doc.data());
+}
+
+export async function getUsersByIds(userIds: readonly string[]): Promise<User[]> {
+  const ids = [...new Set(userIds)];
+  const requests = [];
+  for (let offset = 0; offset < ids.length; offset += 30) {
+    requests.push(getDocs(query(usersCol(), where(documentId(), "in", ids.slice(offset, offset + 30)))));
+  }
+  const snapshots = await Promise.all(requests);
+  return snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => entry.data()));
 }
 
 export async function ensureUserProfile(

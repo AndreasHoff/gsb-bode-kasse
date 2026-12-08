@@ -3,16 +3,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCombinedPayment,
   subscribeToPaymentsForUser,
-  getFinesForUser,
-  getPaymentsForUser,
+  subscribeToFinesForUser,
   getTeam,
   updateUserProfile,
-  getInterestChargesForUser,
+  subscribeToInterestChargesForUser,
 } from "../../lib/firestore";
 import { formatAmount } from "../../lib/utils";
 import ClaimPaymentButton from "./ClaimPaymentButton";
 import { getClaimablePendingPayment, getPaymentStatuses } from "../../lib/payment-status";
-import type { Payment } from "../../types/domain";
+import type { Fine, InterestCharge, Payment } from "../../types/domain";
 // import InstallAppOption from "../pwa-install/InstallAppOption";
 import "./profile.css";
 
@@ -22,6 +21,7 @@ interface UserProfileProps {
   email: string;
   displayName: string;
   onNameChange: (newName: string) => void;
+  onPaymentRegistered?: () => void;
 }
 
 type UnpaidFineSummary = {
@@ -42,6 +42,7 @@ export default function UserProfile({
   email,
   displayName,
   onNameChange,
+  onPaymentRegistered,
 }: UserProfileProps) {
   const paymentDraftStorageKey = `gsb:payment-draft:${teamId}:${userId}`;
   const [editedName, setEditedName] = useState(displayName);
@@ -92,166 +93,171 @@ export default function UserProfile({
     return [];
   }
 
-  // Load financial stats and MobilePay Box URL
   useEffect(() => {
     let isActive = true;
+    let fines: Fine[] | undefined;
+    let payments: Payment[] | undefined;
+    let interestCharges: InterestCharge[] | undefined;
+    let hasTeamSettings = false;
+    let hasFailed = false;
 
-    async function loadStats(): Promise<void> {
-      setIsLoadingStats(true);
-      setStatsError(null);
+    setIsLoadingStats(true);
+    setStatsError(null);
 
-      try {
-        const [fines, payments, team, interestCharges] = await Promise.all([
-          getFinesForUser(teamId, userId),
-          getPaymentsForUser(teamId, userId),
-          getTeam(teamId),
-          getInterestChargesForUser(teamId, userId),
-        ]);
+    function updateStats() {
+      if (!isActive || hasFailed || !hasTeamSettings || !fines || !payments || !interestCharges) return;
 
-        if (!isActive) return;
+      const paymentStatuses = getPaymentStatuses(payments);
+      const awaitingAdminApproval = [...paymentStatuses.fines.values(), ...paymentStatuses.interestCharges.values()]
+        .some((status) => status === "claimed");
+      console.log("[user-profile] awaiting admin approval:", awaitingAdminApproval);
 
-        const paymentStatuses = getPaymentStatuses(payments);
-        const awaitingAdminApproval = [...paymentStatuses.fines.values(), ...paymentStatuses.interestCharges.values()]
-          .some((status) => status === "claimed");
-        console.log("[user-profile] awaiting admin approval:", awaitingAdminApproval);
+      const pendingFineIds = new Set<string>();
+      const claimedFineIds = new Set<string>();
+      const approvedFineIds = new Set<string>();
+      const pendingInterestChargeIds = new Set<string>();
+      const claimedInterestChargeIds = new Set<string>();
+      const approvedInterestChargeIds = new Set<string>();
 
-        const pendingFineIds = new Set<string>();
-        const claimedFineIds = new Set<string>();
-        const approvedFineIds = new Set<string>();
-        const pendingInterestChargeIds = new Set<string>();
-        const claimedInterestChargeIds = new Set<string>();
-        const approvedInterestChargeIds = new Set<string>();
-
-        for (const p of payments) {
-          const fineIds = getFineIdsFromPayment(p);
-          if (p.status === "pending") {
-            fineIds.forEach((id) => pendingFineIds.add(id));
-            if (p.interestChargeIds) {
-              p.interestChargeIds.forEach((id) => pendingInterestChargeIds.add(id));
-            }
-          }
-          if (p.status === "claimed") {
-            fineIds.forEach((id) => claimedFineIds.add(id));
-            if (p.interestChargeIds) {
-              p.interestChargeIds.forEach((id) => claimedInterestChargeIds.add(id));
-            }
-          }
-          if (p.status === "approved") {
-            fineIds.forEach((id) => approvedFineIds.add(id));
-            if (p.interestChargeIds) {
-              p.interestChargeIds.forEach((id) => approvedInterestChargeIds.add(id));
-            }
+      for (const p of payments) {
+        const fineIds = getFineIdsFromPayment(p);
+        if (p.status === "pending") {
+          fineIds.forEach((id) => pendingFineIds.add(id));
+          if (p.interestChargeIds) {
+            p.interestChargeIds.forEach((id) => pendingInterestChargeIds.add(id));
           }
         }
-
-        // Compute totals per fine and interest charge to avoid double counting
-        let paid = 0;
-        let outstanding = 0;
-        let pending = 0;
-        const nextUnpaidFines: UnpaidFineSummary[] = [];
-        const nextUnpaidInterestCharges: UnpaidInterestSummary[] = [];
-        const unpaidIds: string[] = [];
-        const unpaidInterestIds: string[] = [];
-
-        // Process fines
-        for (const fine of fines) {
-          if (approvedFineIds.has(fine.id)) {
-            paid += fine.amount;
-          } else if (pendingFineIds.has(fine.id) || claimedFineIds.has(fine.id)) {
-            pending += fine.amount;
-          } else {
-            outstanding += fine.amount;
-            unpaidIds.push(fine.id);
-            nextUnpaidFines.push({
-              id: fine.id,
-              title: fine.title,
-              amount: fine.amount,
-            });
+        if (p.status === "claimed") {
+          fineIds.forEach((id) => claimedFineIds.add(id));
+          if (p.interestChargeIds) {
+            p.interestChargeIds.forEach((id) => claimedInterestChargeIds.add(id));
           }
         }
-
-        // Process interest charges
-        for (const charge of interestCharges) {
-          if (approvedInterestChargeIds.has(charge.id)) {
-            paid += charge.amount;
-          } else if (pendingInterestChargeIds.has(charge.id) || claimedInterestChargeIds.has(charge.id)) {
-            pending += charge.amount;
-          } else {
-            outstanding += charge.amount;
-            unpaidInterestIds.push(charge.id);
-            nextUnpaidInterestCharges.push({
-              id: charge.id,
-              month: charge.month,
-              amount: charge.amount,
-            });
+        if (p.status === "approved") {
+          fineIds.forEach((id) => approvedFineIds.add(id));
+          if (p.interestChargeIds) {
+            p.interestChargeIds.forEach((id) => approvedInterestChargeIds.add(id));
           }
         }
-
-        setPaidTotal(paid);
-        setOutstandingTotal(outstanding);
-        setPendingTotal(pending);
-        const activeFineIds = new Set(fines.map((fine) => fine.id));
-        const activeInterestChargeIds = new Set(interestCharges.map((charge) => charge.id));
-        const paymentsWithActiveItems = payments.filter((payment) => {
-          if (payment.status !== "pending") return true;
-          const fineIds = getFineIdsFromPayment(payment);
-          const chargeIds = payment.interestChargeIds ?? [];
-          return (fineIds.length > 0 || chargeIds.length > 0)
-            && fineIds.every((id) => activeFineIds.has(id))
-            && chargeIds.every((id) => activeInterestChargeIds.has(id));
-        });
-        setPendingPayment(getClaimablePendingPayment(paymentsWithActiveItems));
-        setUnpaidFines(nextUnpaidFines);
-        setUnpaidInterestCharges(nextUnpaidInterestCharges);
-        setClaimedFineIds(claimedFineIds);
-        setClaimedInterestChargeIds(claimedInterestChargeIds);
-        setSelectedFineIds((previous) => {
-          const unpaidSet = new Set(unpaidIds);
-          const stillUnpaid = previous.filter((id) => unpaidSet.has(id));
-          return stillUnpaid.length > 0 ? stillUnpaid : unpaidIds;
-        });
-        setSelectedInterestChargeIds((previous) => {
-          const unpaidSet = new Set(unpaidInterestIds);
-          const stillUnpaid = previous.filter((id) => unpaidSet.has(id));
-          return stillUnpaid.length > 0 ? stillUnpaid : unpaidInterestIds;
-        });
-        setMobilePayBoxUrl(team?.mobilePayBoxUrl?.trim() || undefined);
-      } catch (error) {
-        if (!isActive) return;
-        const message = error instanceof Error ? error.message : "Ukendt fejl";
-        setPaidTotal(0);
-        setOutstandingTotal(0);
-        setPendingTotal(0);
-        setUnpaidFines([]);
-        setUnpaidInterestCharges([]);
-        setSelectedFineIds([]);
-        setSelectedInterestChargeIds([]);
-        setPendingPayment(null);
-        setMobilePayBoxUrl(undefined);
-        setStatsError(`Kunne ikke hente betalingsoversigt (${message}).`);
-      } finally {
-        if (isActive) setIsLoadingStats(false);
       }
+
+      // Compute totals per fine and interest charge to avoid double counting
+      let paid = 0;
+      let outstanding = 0;
+      let pending = 0;
+      const nextUnpaidFines: UnpaidFineSummary[] = [];
+      const nextUnpaidInterestCharges: UnpaidInterestSummary[] = [];
+      const unpaidIds: string[] = [];
+      const unpaidInterestIds: string[] = [];
+
+      // Process fines
+      for (const fine of fines) {
+        if (approvedFineIds.has(fine.id)) {
+          paid += fine.amount;
+        } else if (pendingFineIds.has(fine.id) || claimedFineIds.has(fine.id)) {
+          pending += fine.amount;
+        } else {
+          outstanding += fine.amount;
+          unpaidIds.push(fine.id);
+          nextUnpaidFines.push({
+            id: fine.id,
+            title: fine.title,
+            amount: fine.amount,
+          });
+        }
+      }
+
+      // Process interest charges
+      for (const charge of interestCharges) {
+        if (approvedInterestChargeIds.has(charge.id)) {
+          paid += charge.amount;
+        } else if (pendingInterestChargeIds.has(charge.id) || claimedInterestChargeIds.has(charge.id)) {
+          pending += charge.amount;
+        } else {
+          outstanding += charge.amount;
+          unpaidInterestIds.push(charge.id);
+          nextUnpaidInterestCharges.push({
+            id: charge.id,
+            month: charge.month,
+            amount: charge.amount,
+          });
+        }
+      }
+
+      setPaidTotal(paid);
+      setOutstandingTotal(outstanding);
+      setPendingTotal(pending);
+      const activeFineIds = new Set(fines.map((fine) => fine.id));
+      const activeInterestChargeIds = new Set(interestCharges.map((charge) => charge.id));
+      const paymentsWithActiveItems = payments.filter((payment) => {
+        if (payment.status !== "pending") return true;
+        const fineIds = getFineIdsFromPayment(payment);
+        const chargeIds = payment.interestChargeIds ?? [];
+        return (fineIds.length > 0 || chargeIds.length > 0)
+          && fineIds.every((id) => activeFineIds.has(id))
+          && chargeIds.every((id) => activeInterestChargeIds.has(id));
+      });
+      setPendingPayment(getClaimablePendingPayment(paymentsWithActiveItems));
+      setUnpaidFines(nextUnpaidFines);
+      setUnpaidInterestCharges(nextUnpaidInterestCharges);
+      setClaimedFineIds(claimedFineIds);
+      setClaimedInterestChargeIds(claimedInterestChargeIds);
+      setSelectedFineIds((previous) => {
+        const unpaidSet = new Set(unpaidIds);
+        const stillUnpaid = previous.filter((id) => unpaidSet.has(id));
+        return stillUnpaid.length > 0 ? stillUnpaid : unpaidIds;
+      });
+      setSelectedInterestChargeIds((previous) => {
+        const unpaidSet = new Set(unpaidInterestIds);
+        const stillUnpaid = previous.filter((id) => unpaidSet.has(id));
+        return stillUnpaid.length > 0 ? stillUnpaid : unpaidInterestIds;
+      });
+      setIsLoadingStats(false);
     }
 
-    void loadStats();
+    function handleError(error: unknown) {
+      if (!isActive) return;
+      hasFailed = true;
+      const message = error instanceof Error ? error.message : "Ukendt fejl";
+      setPaidTotal(0);
+      setOutstandingTotal(0);
+      setPendingTotal(0);
+      setUnpaidFines([]);
+      setUnpaidInterestCharges([]);
+      setSelectedFineIds([]);
+      setSelectedInterestChargeIds([]);
+      setPendingPayment(null);
+      setMobilePayBoxUrl(undefined);
+      setStatsError(`Kunne ikke hente betalingsoversigt (${message}).`);
+      setIsLoadingStats(false);
+    }
+
+    const unsubscribeFines = subscribeToFinesForUser(teamId, userId, (items) => {
+      fines = items;
+      updateStats();
+    }, handleError);
+    const unsubscribePayments = subscribeToPaymentsForUser(teamId, userId, (items) => {
+      payments = items;
+      updateStats();
+    }, handleError);
+    const unsubscribeInterest = subscribeToInterestChargesForUser(teamId, userId, (items) => {
+      interestCharges = items;
+      updateStats();
+    }, handleError);
+    void getTeam(teamId).then((team) => {
+      if (!isActive || hasFailed) return;
+      setMobilePayBoxUrl(team?.mobilePayBoxUrl?.trim() || undefined);
+      hasTeamSettings = true;
+      updateStats();
+    }).catch(handleError);
 
     return () => {
       isActive = false;
+      unsubscribeFines();
+      unsubscribePayments();
+      unsubscribeInterest();
     };
   }, [userId, teamId, statsReloadKey]);
-
-  useEffect(() => {
-    if (!teamId || !userId) return;
-    let initialized = false;
-    return subscribeToPaymentsForUser(teamId, userId, () => {
-      if (!initialized) {
-        initialized = true;
-        return;
-      }
-      setStatsReloadKey((previous) => previous + 1);
-    });
-  }, [teamId, userId]);
 
   async function handleSaveName(): Promise<void> {
     const trimmed = editedName.trim();
@@ -313,7 +319,7 @@ export default function UserProfile({
         message:
           "Betaling modtaget! En admin godkender hurtigst muligt. 🎉",
       });
-      setStatsReloadKey((prev) => prev + 1);
+      onPaymentRegistered?.();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Ukendt fejl";
       if (message.includes("allerede i gang")) {
@@ -322,7 +328,7 @@ export default function UserProfile({
           message:
             "Betaling registreret og afventer godkendelse. 🎉",
         });
-        setStatsReloadKey((prev) => prev + 1);
+        onPaymentRegistered?.();
       } else {
         setPaymentFeedback({
           type: "error",
@@ -332,7 +338,7 @@ export default function UserProfile({
     } finally {
       setIsRegisteringPayment(false);
     }
-  }, [isRegisteringPayment, paymentDraftStorageKey, teamId, userId]);
+  }, [isRegisteringPayment, onPaymentRegistered, paymentDraftStorageKey, teamId, userId]);
 
   // Auto-dismiss payment feedback toast after 6 seconds
   useEffect(() => {
@@ -611,7 +617,7 @@ export default function UserProfile({
           payment={pendingPayment}
           userId={userId}
           onClaimed={() => {
-            setStatsReloadKey((prev) => prev + 1);
+            onPaymentRegistered?.();
             setPaymentFeedback({
               type: "success",
               message: "Din betaling venter på godkendelse. Du får besked når den er behandlet.",

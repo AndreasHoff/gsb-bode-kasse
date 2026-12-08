@@ -1,7 +1,6 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   getUserSeasonBalance,
-  getActiveSeason,
   getFinesForUser,
   getPaymentsForUser,
   removeMemberFromFine,
@@ -11,7 +10,7 @@ import {
 import { canDeleteFines, canDeleteInterestCharges, canAssignFines } from "../../lib/permissions";
 import { formatAmount, formatRelativeTime } from "../../lib/utils";
 import { getPaymentStatuses } from "../../lib/payment-status";
-import type { UserSeasonBalance, Fine, PaymentStatus, Role, InterestCharge } from "../../types/domain";
+import type { UserSeasonBalance, Fine, PaymentStatus, Role, InterestCharge, Season } from "../../types/domain";
 import "../profile/profile.css";
 
 interface MemberProfileProps {
@@ -20,6 +19,10 @@ interface MemberProfileProps {
   teamId: string;
   actorId: string;
   actorRole: Role | null;
+  initialSeason: Season;
+  initialBalance: UserSeasonBalance | null;
+  initialInterestTotal: number;
+  onDataChanged: () => void;
   onBack: () => void;
 }
 
@@ -52,100 +55,98 @@ export default function MemberProfile({
   teamId,
   actorId,
   actorRole,
+  initialSeason,
+  initialBalance,
+  initialInterestTotal,
+  onDataChanged,
   onBack,
 }: MemberProfileProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [balance, setBalance] = useState<UserSeasonBalance | null>(null);
+  const [balance, setBalance] = useState<UserSeasonBalance | null>(initialBalance);
   const [fines, setFines] = useState<FineWithPayment[]>([]);
-  const [interestCharges, setInterestCharges] = useState<InterestChargeWithPayment[]>([]);
-  const [seasonName, setSeasonName] = useState("");
+  const [loadedInterestCharges, setInterestCharges] = useState<InterestChargeWithPayment[] | null>(null);
+  const interestCharges = loadedInterestCharges ?? [];
+  const isMounted = useRef(false);
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isInterestsExpanded, setIsInterestsExpanded] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setIsLoading(true);
-    setErrorMessage(null);
-
-    try {
-      const season = await getActiveSeason(teamId);
-      if (!season) {
-        setSeasonName("");
-        setBalance(null);
-        setFines([]);
-        setIsLoading(false);
-        return;
-      }
-
-      setSeasonName(season.name);
-
-      // Fetch balance
-      const userBalance = await getUserSeasonBalance(userId, teamId, season.id);
-      setBalance(userBalance);
-
-      // Fetch fines, payments, and interest charges
-      const [allFines, allPayments, userInterestCharges] = await Promise.all([
-        getFinesForUser(teamId, userId),
-        getPaymentsForUser(teamId, userId),
-        getInterestChargesForUser(teamId, userId),
-      ]);
-
-      // Filter to current season and non-deleted
-      const seasonFines = allFines.filter(
-        (f) => f.seasonId === season.id && !f.deletedAt,
-      );
-
-      const paymentStatuses = getPaymentStatuses(allPayments);
-
-      // Add payment status to fines
-      const finesWithPayment: FineWithPayment[] = seasonFines.map((fine) => {
-        return {
-          ...fine,
-          paymentStatus: paymentStatuses.fines.get(fine.id) ?? "unpaid",
-        };
-      });
-
-      // Sort by creation date (newest first)
-      finesWithPayment.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-
-      setFines(finesWithPayment);
-      
-      // Filter interest charges to current season
-      const seasonInterestCharges = userInterestCharges.filter(
-        (charge) => charge.seasonId === season.id,
-      );
-
-      // Add payment status to interest charges
-      const interestChargesWithPayment: InterestChargeWithPayment[] = seasonInterestCharges.map(
-        (charge) => {
-          return {
-            ...charge,
-            paymentStatus: paymentStatuses.interestCharges.get(charge.id) ?? "unpaid",
-          };
-        },
-      );
-
-      // Sort by creation date (newest first)
-      interestChargesWithPayment.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-      setInterestCharges(interestChargesWithPayment);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Ukendt fejl";
-      setErrorMessage(`Kunne ikke hente medlemsprofil (${message}).`);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [userId, teamId]);
-
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    isMounted.current = true;
+    let isActive = true;
+    const season = initialSeason;
+
+    async function loadDetails() {
+      try {
+        // Fetch fines, payments, and interest charges
+        const [allFines, allPayments, userInterestCharges] = await Promise.all([
+          getFinesForUser(teamId, userId),
+          getPaymentsForUser(teamId, userId),
+          getInterestChargesForUser(teamId, userId),
+        ]);
+
+        if (!isActive) return;
+
+        // Filter to current season and non-deleted
+        const seasonFines = allFines.filter(
+          (f) => f.seasonId === season.id && !f.deletedAt,
+        );
+
+        const paymentStatuses = getPaymentStatuses(allPayments);
+
+        // Add payment status to fines
+        const finesWithPayment: FineWithPayment[] = seasonFines.map((fine) => {
+          return {
+            ...fine,
+            paymentStatus: paymentStatuses.fines.get(fine.id) ?? "unpaid",
+          };
+        });
+
+        // Sort by creation date (newest first)
+        finesWithPayment.sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        );
+
+        setFines(finesWithPayment);
+
+        // Filter interest charges to current season
+        const seasonInterestCharges = userInterestCharges.filter(
+          (charge) => charge.seasonId === season.id && !charge.deletedAt,
+        );
+
+        // Add payment status to interest charges
+        const interestChargesWithPayment: InterestChargeWithPayment[] = seasonInterestCharges.map(
+          (charge) => {
+            return {
+              ...charge,
+              paymentStatus: paymentStatuses.interestCharges.get(charge.id) ?? "unpaid",
+            };
+          },
+        );
+
+        // Sort by creation date (newest first)
+        interestChargesWithPayment.sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        );
+        setInterestCharges(interestChargesWithPayment);
+      } catch (error) {
+        if (!isActive) return;
+        const message = error instanceof Error ? error.message : "Ukendt fejl";
+        setErrorMessage(`Kunne ikke hente medlemsprofil (${message}).`);
+      } finally {
+        if (isActive) setIsLoading(false);
+      }
+    }
+
+    void loadDetails();
+    return () => {
+      isActive = false;
+      isMounted.current = false;
+    };
+  }, [initialSeason, userId, teamId]);
 
   async function handleDeleteConfirmed(): Promise<void> {
     if (!deleteConfirm || isDeleting) return;
@@ -156,10 +157,16 @@ export default function MemberProfile({
       if (deleteConfirm.type === "fine") {
         await removeMemberFromFine(teamId, deleteConfirm.id, userId, actorId);
         setFines((prev) => prev.filter((f) => f.id !== deleteConfirm.id));
+        void getUserSeasonBalance(userId, teamId, initialSeason.id).then((updated) => {
+          if (isMounted.current) setBalance(updated);
+        }).catch(() => {
+          if (isMounted.current) setErrorMessage("Bøden blev slettet. Saldoen kunne ikke opdateres.");
+        });
       } else if (deleteConfirm.type === "interest") {
         await softDeleteInterestCharge(teamId, deleteConfirm.id, actorId);
-        setInterestCharges((prev) => prev.filter((c) => c.id !== deleteConfirm.id));
+        setInterestCharges((prev) => prev?.filter((c) => c.id !== deleteConfirm.id) ?? null);
       }
+      onDataChanged();
       setDeleteConfirm(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Ukendt fejl";
@@ -179,7 +186,7 @@ export default function MemberProfile({
   const approved = balance?.approvedBalance ?? 0;
 
   // Calculate unpaid interest charges (include all interest charges in calculation)
-  const unpaidInterestTotal = interestCharges.reduce((sum, charge) => sum + charge.amount, 0);
+  const unpaidInterestTotal = loadedInterestCharges?.reduce((sum, charge) => sum + charge.amount, 0) ?? initialInterestTotal;
 
   // Total outstanding includes both fines balance and unpaid interest
   const totalOutstanding = outstanding + unpaidInterestTotal;
@@ -210,41 +217,33 @@ export default function MemberProfile({
         {canAssignFines(actorRole) && (
           <p className="text-[var(--color-text-muted)] mt-1" style={{ fontSize: 'x-small' }}>ID: {userId}</p>
         )}
-        <p className="app-subtitle">{seasonName || "Medlemsprofil"}</p>
+        <p className="app-subtitle">{initialSeason.name}</p>
       </div>
 
-      {isLoading && <p className="status-note">Henter data...</p>}
+      {isLoading && <p className="status-note" role="status">Henter bøder og renter…</p>}
 
       {errorMessage && <p className="status-error">{errorMessage}</p>}
 
-      {!isLoading && !errorMessage && !seasonName && (
-        <div className="empty-state py-8">
-          <p className="text-4xl mb-3">📅</p>
-          <p className="text-sm font-medium">Ingen aktiv sæson</p>
+      <section className="profile-section">
+        <h2 className="profile-section-title">Saldo</h2>
+        <div className="balance-grid">
+          <div className="balance-card balance-card--outstanding">
+            <div className="balance-card__label">Ubetalt</div>
+            <div className="balance-card__value">{formatAmount(totalOutstanding)}</div>
+          </div>
+          <div className="balance-card balance-card--pending">
+            <div className="balance-card__label">Afventer</div>
+            <div className="balance-card__value">{formatAmount(pending)}</div>
+          </div>
+          <div className="balance-card balance-card--approved">
+            <div className="balance-card__label">Godkendt</div>
+            <div className="balance-card__value">{formatAmount(approved)}</div>
+          </div>
         </div>
-      )}
+      </section>
 
-      {!isLoading && !errorMessage && seasonName && (
+      {!isLoading && !errorMessage && (
         <>
-          {/* Balance Overview */}
-          <section className="profile-section">
-            <h2 className="profile-section-title">Saldo</h2>
-            <div className="balance-grid">
-              <div className="balance-card balance-card--outstanding">
-                <div className="balance-card__label">Ubetalt</div>
-                <div className="balance-card__value">{formatAmount(totalOutstanding)}</div>
-              </div>
-              <div className="balance-card balance-card--pending">
-                <div className="balance-card__label">Afventer</div>
-                <div className="balance-card__value">{formatAmount(pending)}</div>
-              </div>
-              <div className="balance-card balance-card--approved">
-                <div className="balance-card__label">Godkendt</div>
-                <div className="balance-card__value">{formatAmount(approved)}</div>
-              </div>
-            </div>
-          </section>
-
           {/* Fines List */}
           <section className="profile-section">
             <h2 className="profile-section-title">Bøder</h2>
@@ -265,7 +264,7 @@ export default function MemberProfile({
                       </span>
                     </div>
                     <div className="fine-item__meta">
-                      
+
                       <span
                         className={`fine-item__status fine-item__status--${fine.paymentStatus}`}
                       >

@@ -108,6 +108,7 @@ docs/
 | F031 | Tournament Credit System | Spec complete |
 | F032 | Payment Claim Verification | Spec complete |
 | F033 | Verified Interest Charges | Spec complete |
+| F034 | Firestore Read Efficiency | [Proposed](docs/specs/features/F034-firestore-read-efficiency.md) |
 
 ---
 

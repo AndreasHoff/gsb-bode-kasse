@@ -4,6 +4,14 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 
 ---
 
+## v1.8.1 — 8. december 2026
+
+- Holdoversigten bruger færre opslag og viser senest hentede data, når du går tilbage fra en medlemsprofil.
+- Medlemsprofilen viser saldoen, mens bøder og renter hentes. Betalingsoversigten opdateres, når en administrator behandler en betaling.
+- Administratorer kan slette ældre rentegebyrer, også når rentemåneden mangler.
+
+---
+
 ## v1.8.0 — 2. december 2026
 
 **Feature: Verificerede rentegebyrer (F033)**
