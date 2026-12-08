@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => {
     mockBatch,
     mockDoc: vi.fn(() => ({ id: `mock-${Math.random()}` })),
     mockGetDoc: vi.fn(),
+    getOrCreateUserSeasonBalance: vi.fn(),
+    updateUserSeasonBalance: vi.fn(),
+    applySeasonDeltas: vi.fn(),
     mockWriteBatch: vi.fn(() => mockBatch),
     finesColMock: vi.fn((teamId: string) => ({ teamId })),
     fineDocMock: vi.fn((teamId: string, fineId: string) => ({ teamId, fineId })),
@@ -47,6 +50,12 @@ vi.mock("./refs", () => ({
 
 vi.mock("./seasons", () => ({
   getActiveSeason: mocks.getActiveSeasonMock,
+}));
+
+vi.mock("./balances", () => ({
+  getOrCreateUserSeasonBalance: mocks.getOrCreateUserSeasonBalance,
+  updateUserSeasonBalance: mocks.updateUserSeasonBalance,
+  applySeasonDeltas: mocks.applySeasonDeltas,
 }));
 
 // Import after mocks are set up
@@ -119,9 +128,9 @@ describe("bulkSoftDeleteFines", () => {
   });
 
   it("batches operations when exceeding limit", async () => {
-    // Create 120 fines (each fine = 2 ops, so 240 ops total, needs 2 batches)
+    // Two writes per fine. The 226th fine goes into the second batch.
     const fineIds: string[] = [];
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 226; i++) {
       fineIds.push(`fine-${i}`);
       mocks.mockGetDoc.mockResolvedValueOnce({
         exists: () => true,
@@ -131,10 +140,9 @@ describe("bulkSoftDeleteFines", () => {
 
     const result = await bulkSoftDeleteFines("team-1", fineIds, "admin-1");
 
-    expect(result.deletedIds.length).toBe(120);
+    expect(result.deletedIds).toEqual(fineIds);
     expect(result.errors).toEqual([]);
-    // Should commit at least 2 batches (450 ops per batch limit, 2 ops per fine = 225 fines per batch)
-    expect(mocks.mockBatch.commit.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(mocks.mockBatch.commit).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -202,6 +210,10 @@ describe("assignFineWithPayment", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getOrCreateUserSeasonBalance.mockImplementation(async (userId, teamId, seasonId) => ({
+      id: `balance-${userId}`, userId, teamId, seasonId,
+      outstandingBalance: 0, pendingBalance: 0, approvedBalance: 0, pendingCredit: 0,
+    }));
     mocks.getActiveSeasonMock.mockResolvedValue({
       id: "season-1",
       teamId: "team-1",
@@ -230,8 +242,12 @@ describe("assignFineWithPayment", () => {
     expect(result.payments[0].amount).toBe(50);
     expect(result.payments[0].status).toBe("unpaid");
 
-    // 4 batch.set calls per user: fine + payment + payment log + fine log
-    expect(mocks.mockBatch.set).toHaveBeenCalledTimes(4);
+    expect(mocks.mockBatch.set).toHaveBeenCalledTimes(4); // fine, payment and their audit records
+    expect(mocks.updateUserSeasonBalance).toHaveBeenCalledWith(
+      "user-1", "team-1", "season-1", { outstandingBalance: 50 }, "fine.assigned", "admin-1",
+      mocks.mockBatch, expect.any(Object), expect.objectContaining({ id: "balance-user-1" }),
+    );
+    expect(mocks.applySeasonDeltas).toHaveBeenCalledWith("team-1", "season-1", expect.any(Object), mocks.mockBatch);
     expect(mocks.mockBatch.commit).toHaveBeenCalledOnce();
 
     // Progress callback should be called once (1 of 1 users)
@@ -268,6 +284,7 @@ describe("assignFineWithPayment", () => {
 
     // 4 ops per user × 3 users = 12 batch.set calls
     expect(mocks.mockBatch.set).toHaveBeenCalledTimes(12);
+    expect(mocks.updateUserSeasonBalance).toHaveBeenCalledTimes(3);
   });
 
   it("throws when there is no active season matching the fine's seasonId", async () => {
