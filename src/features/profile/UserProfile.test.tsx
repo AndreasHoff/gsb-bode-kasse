@@ -24,6 +24,11 @@ vi.mock("../../lib/firestore", () => ({
   subscribeToPaymentsForUser: mocks.subscribeToPaymentsForUserMock,
 }));
 
+vi.mock("../../lib/firestore/payments", () => ({ claimPayment: vi.fn() }));
+
+const draftKey = "gsb:payment-draft:team-1:user-1";
+const paymentDraft = { fineIds: ["fine-1", "fine-2"], interestChargeIds: [], amount: 75 };
+
 const fineOne: Fine = {
   id: "fine-1",
   teamId: "team-1",
@@ -146,12 +151,13 @@ describe("UserProfile payment flow", () => {
         50,
         "user-1",
         [],
+        expect.stringMatching(/^[a-f0-9]{32}$/),
       );
     });
 
     expect(
       await screen.findByText(
-        "Betaling modtaget! En admin godkender hurtigst muligt. 🎉",
+        "Betaling registreret og afventer godkendelse.",
       ),
     ).toBeInTheDocument();
   });
@@ -175,8 +181,37 @@ describe("UserProfile payment flow", () => {
         75,
         "user-1",
         [],
+        expect.stringMatching(/^[a-f0-9]{32}$/),
       );
     });
+  });
+
+  it("recovers a saved MobilePay draft on mount and clears it after registration", async () => {
+    window.sessionStorage.setItem(draftKey, JSON.stringify(paymentDraft));
+    renderProfile();
+
+    expect(await screen.findByText("Betaling registreret og afventer godkendelse.")).toBeInTheDocument();
+    expect(mocks.createCombinedPaymentMock).toHaveBeenCalledTimes(1);
+    expect(mocks.createCombinedPaymentMock).toHaveBeenCalledWith(
+      "team-1", paymentDraft.fineIds, "user-1", 75, "user-1", [], expect.stringMatching(/^[a-f0-9]{32}$/),
+    );
+    expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+  });
+
+  it("retains a failed draft and reuses the same payment attempt when retried", async () => {
+    mocks.createCombinedPaymentMock.mockRejectedValueOnce(new Error("Netværksfejl"));
+    window.sessionStorage.setItem(draftKey, JSON.stringify(paymentDraft));
+    renderProfile();
+
+    expect(await screen.findByText("Kunne ikke registrere betaling (Netværksfejl).")).toBeInTheDocument();
+    const savedDraft = JSON.parse(window.sessionStorage.getItem(draftKey) ?? "null");
+    expect(savedDraft).toMatchObject({ ...paymentDraft, attemptId: expect.stringMatching(/^[a-f0-9]{32}$/) });
+
+    window.dispatchEvent(new Event("focus"));
+    expect(await screen.findByText("Betaling registreret og afventer godkendelse.")).toBeInTheDocument();
+    expect(mocks.createCombinedPaymentMock).toHaveBeenCalledTimes(2);
+    expect(mocks.createCombinedPaymentMock.mock.calls[1]).toEqual(mocks.createCombinedPaymentMock.mock.calls[0]);
+    expect(window.sessionStorage.getItem(draftKey)).toBeNull();
   });
 
   function startWithPayments(payments: Payment[]) {

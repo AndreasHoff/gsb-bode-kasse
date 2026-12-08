@@ -136,6 +136,7 @@ export async function softDeleteInterestCharge(
       metadata: {
         userId: charge.userId,
         amount: charge.amount,
+        ...(typeof charge.chargedOn === "string" && { chargedOn: charge.chargedOn }),
         ...(typeof charge.month === "string" && { month: charge.month }),
       },
       createdAt: deletedAt.toDate().toISOString(),

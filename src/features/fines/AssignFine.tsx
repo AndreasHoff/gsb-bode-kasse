@@ -7,6 +7,8 @@
 //   3. Fine listing grouped by season in TeamOverview / PersonalOverview
 //   4. assignFineWithPayment server-side guard in fines.ts (currently commented out)
 //   5. Remove "dev-no-season" placeholder seasonId
+import { doc } from "firebase/firestore";
+import { finesCol } from "../../lib/firestore/refs";
 import { useEffect, useMemo, useState } from "react";
 import type { FineRule, Membership, Role, Season, User } from "../../types/domain";
 import {
@@ -212,7 +214,12 @@ export default function AssignFine({
         selectedIds = Array(quantity).fill(selectedIds[0]);
       }
 
-      if (!options?.overrideDuplicates) {
+      const operationKey = `gsb:fine-assignment:${teamId}:${actorId}`;
+      const selection = JSON.stringify([activeSeason.id, selectedRule.id, selectedIds, note.trim()]);
+      const pending = window.sessionStorage.getItem(operationKey)?.split("\n", 2);
+      const resumeId = pending?.[1] === selection ? pending[0] : undefined;
+
+      if (!options?.overrideDuplicates && !resumeId) {
         const existingFines = await getFines(teamId);
         const today = new Date().toISOString().slice(0, 10);
         const selectedIdSet = new Set(selectedIds);
@@ -241,6 +248,8 @@ export default function AssignFine({
         }
       }
 
+      const operationId = resumeId ?? doc(finesCol(teamId)).id;
+      window.sessionStorage.setItem(operationKey, `${operationId}\n${selection}`);
       const { fines } = await assignFineWithPayment(
         {
           teamId,
@@ -257,7 +266,9 @@ export default function AssignFine({
         (completed: number, total: number) => {
           setAssignProgress({ completed, total });
         },
+        operationId,
       );
+      window.sessionStorage.removeItem(operationKey);
 
       setNote("");
       if (mode === "multiple") {

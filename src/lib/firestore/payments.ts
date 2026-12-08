@@ -1,12 +1,13 @@
-import { getCountFromServer, getDocs, getDoc, doc, setDoc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
-import { db } from "../firebase";
+import { stagePaymentReviewNotification } from "./notifications";
+import { getFunctions, httpsCallable } from "firebase/functions";
+import { getCountFromServer, getDocs, getDoc, doc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
+import { auth, db } from "../firebase";
 import { paymentsCol, paymentDoc, activityLogCol } from "./refs";
 import type { Payment, ActivityLog } from "../../types/domain";
 import { getFine } from "./fines";
 import { getInterestCharge } from "./interest-charges";
-import { getActiveSeason } from "./seasons";
 import { updateUserSeasonBalance } from "./balances";
-import { getPaymentStatuses, getReconcilablePayments } from "../payment-status";
+import { getReconcilablePayments } from "../payment-status";
 
 /**
  * Helper to get fine IDs from a payment, handling backward compatibility.
@@ -30,6 +31,7 @@ async function getSeasonIdFromPayment(
   teamId: string,
   payment: Payment,
 ): Promise<string> {
+  if (payment.seasonId) return payment.seasonId;
   const fineIds = getFineIdsFromPayment(payment);
   
   if (fineIds.length > 0) {
@@ -97,7 +99,9 @@ export async function getPayment(
 export async function createPayment(
   teamId: string,
   data: Omit<Payment, "id" | "status" | "initiatedAt" | "approvedAt" | "approvedBy">,
+  actorId = auth.currentUser?.uid,
 ): Promise<Payment> {
+  if (!actorId) throw new Error("Log ind for at oprette en betaling.");
   const colRef = paymentsCol(teamId);
   const docRef = doc(colRef);
   const payment: Payment = {
@@ -106,9 +110,15 @@ export async function createPayment(
     status: "unpaid",
   };
 
-  // Payment creation is done as part of fine assignment — no separate log here.
-  // The fine.assigned log covers this event.
-  await setDoc(docRef, payment);
+  const batch = writeBatch(db);
+  const audit = doc(activityLogCol(teamId));
+  batch.set(docRef, payment);
+  batch.set(audit, {
+    id: audit.id, teamId, actorId, action: "payment.created", entityType: "payment",
+    entityId: payment.id, metadata: { userId: payment.userId, amount: payment.amount },
+    createdAt: new Date().toISOString(),
+  } satisfies ActivityLog);
+  await batch.commit();
   return payment;
 }
 
@@ -136,7 +146,6 @@ export async function initiatePayment(
     status: "pending",
     initiatedAt: new Date().toISOString(),
   };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -148,13 +157,15 @@ export async function initiatePayment(
     action: "payment.initiated",
     entityType: "payment",
     entityId: paymentId,
-    metadata: { 
+    metadata: {
+      userId: existing.userId,
       fineIds, 
       ...(existing.interestChargeIds && existing.interestChargeIds.length > 0 && { interestChargeIds: existing.interestChargeIds }),
       amount: existing.amount 
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   // Update balance: move from outstanding to pending
@@ -188,116 +199,16 @@ export async function createCombinedPayment(
   totalAmount: number,
   actorId: string,
   interestChargeIds: string[] = [],
+  attemptId = doc(paymentsCol(teamId)).id,
 ): Promise<Payment> {
-  if (fineIds.length === 0 && interestChargeIds.length === 0) {
-    throw new Error("Kan ikke oprette betaling uden bøder eller rentegebyr");
-  }
-
-  const selectedFines = new Set(fineIds);
-  const selectedCharges = new Set(interestChargeIds);
-  if (selectedFines.size !== fineIds.length || selectedCharges.size !== interestChargeIds.length) {
-    throw new Error("Du kan kun vælge den samme bøde eller det samme rentegebyr én gang");
-  }
-
-  const [activeSeason, fines, charges] = await Promise.all([
-    getActiveSeason(teamId),
-    Promise.all(fineIds.map((id) => getFine(teamId, id))),
-    Promise.all(interestChargeIds.map((id) => getInterestCharge(teamId, id))),
-  ]);
-  if (!activeSeason) throw new Error("Ingen aktiv sæson");
-  if (fines.some((fine) => !fine || fine.deletedAt) || charges.some((charge) => !charge || charge.deletedAt)) {
-    throw new Error("En eller flere bøder eller rentegebyrer findes ikke længere");
-  }
-  if (fines.some((fine) => !fine?.assignedTo.includes(userId)) || charges.some((charge) => charge?.userId !== userId)) {
-    throw new Error("Du kan kun betale dine egne bøder og rentegebyrer");
-  }
-  if (fines.some((fine) => fine?.seasonId !== activeSeason.id)) {
-    throw new Error("Alle bøder skal tilhøre den aktive sæson");
-  }
-
-  const actualTotal = [...fines, ...charges].reduce((sum, item) => sum + (item?.amount ?? 0), 0);
-  if (actualTotal !== totalAmount) {
-    throw new Error("Beløbet matcher ikke bødernes og rentegebyrenes samlede værdi");
-  }
-
-  const payments = paymentsCol(teamId);
-  const queries = [];
-  for (let offset = 0; offset < fineIds.length; offset += 30) {
-    const ids = fineIds.slice(offset, offset + 30);
-    queries.push(query(payments, where("fineIds", "array-contains-any", ids)));
-    queries.push(query(payments, where("fineId", "in", ids)));
-  }
-  for (let offset = 0; offset < interestChargeIds.length; offset += 30) {
-    const ids = interestChargeIds.slice(offset, offset + 30);
-    queries.push(query(payments, where("interestChargeIds", "array-contains-any", ids)));
-  }
-  const matches = await Promise.all(queries.map((paymentQuery) => getDocs(paymentQuery)));
-  const matchingPayments = new Map<string, Payment>();
-  for (const snapshot of matches) {
-    for (const entry of snapshot.docs) {
-      const payment = entry.data();
-      if (payment.userId === userId) matchingPayments.set(payment.id, payment);
-    }
-  }
-  const status = getPaymentStatuses([...matchingPayments.values()]);
-  const selectionStatuses = [
-    ...fineIds.map((id) => status.fines.get(id)),
-    ...interestChargeIds.map((id) => status.interestCharges.get(id)),
-  ];
-  if (selectionStatuses.includes("approved")) {
-    throw new Error("En eller flere af de valgte bøder eller rentegebyrer er allerede betalt");
-  }
-  if (selectionStatuses.some((state) => state === "pending" || state === "claimed")) {
-    throw new Error("En betaling for disse bøder eller rentegebyrer er allerede i gang");
-  }
-
-  const batch = writeBatch(db);
-
-  const paymentRef = doc(paymentsCol(teamId));
-  const payment: Payment = {
-    id: paymentRef.id,
-    fineIds,
-    ...(interestChargeIds.length > 0 && { interestChargeIds }),
-    userId,
-    amount: totalAmount,
-    status: "pending",
-    initiatedAt: new Date().toISOString(),
-  };
-  batch.set(paymentRef, payment);
-
-  const logColRef = activityLogCol(teamId);
-  const logRef = doc(logColRef);
-  const logEntry: ActivityLog = {
-    id: logRef.id,
-    teamId,
-    actorId,
-    action: "payment.initiated",
-    entityType: "payment",
-    entityId: payment.id,
-    metadata: { 
-      fineIds, 
-      ...(interestChargeIds.length > 0 && { interestChargeIds }),
-      amount: totalAmount 
-    },
-    createdAt: new Date().toISOString(),
-  };
-  batch.set(logRef, logEntry);
-
-  // Update balance: move from outstanding to pending
-  await updateUserSeasonBalance(
-    userId,
-    teamId,
-    activeSeason.id,
-    {
-      outstandingBalance: -totalAmount,
-      pendingBalance: totalAmount,
-    },
-    "payment.initiated",
-    actorId,
-    batch,
-  );
-
-  await batch.commit();
+  if (userId !== actorId) throw new Error("Du kan kun registrere din egen betaling");
+  const register = httpsCallable<
+    { teamId: string; fineIds: string[]; interestChargeIds: string[]; amount: number; attemptId: string },
+    { id: string }
+  >(getFunctions(), "registerTeamPayment");
+  const result = await register({ teamId, fineIds, interestChargeIds, amount: totalAmount, attemptId });
+  const payment = await getPayment(teamId, result.data.id);
+  if (!payment) throw new Error("Betalingen kunne ikke hentes efter registrering.");
   return payment;
 }
 
@@ -332,7 +243,6 @@ export async function approvePayment(
     approvedAt: new Date().toISOString(),
     approvedBy: actorId,
   };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -352,6 +262,7 @@ export async function approvePayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   // Update balance: move from pending to approved
@@ -398,7 +309,6 @@ export async function disputePayment(
 
   const pRef = paymentDoc(teamId, paymentId);
   const updated: Payment = { ...existing, status: "disputed" };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -418,6 +328,7 @@ export async function disputePayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   // Update balance: move from pending to outstanding
@@ -479,7 +390,6 @@ export async function refundPayment(
   void _approvedAt;
   void _approvedBy;
   const updated: Payment = { ...rest, status: "unpaid" };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -499,6 +409,7 @@ export async function refundPayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   // Update balance: move from approved to outstanding
@@ -542,7 +453,6 @@ export async function reconcilePayment(
     approvedAt: now,
     approvedBy: actorId,
   };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -562,6 +472,7 @@ export async function reconcilePayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   // Get season ID from either fines or interest charges
@@ -631,7 +542,6 @@ export async function claimPayment(
     status: "claimed",
     initiatedAt: existing.initiatedAt, // Keep original initiation time
   };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -652,6 +562,7 @@ export async function claimPayment(
     },
     createdAt: now,
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
   await batch.commit();
@@ -687,7 +598,6 @@ export async function denyPayment(
   void _approvedAt;
   void _approvedBy;
   const updated: Payment = { ...rest, status: "unpaid" };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -707,7 +617,9 @@ export async function denyPayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
+  stagePaymentReviewNotification(batch, teamId, existing.userId, paymentId, logRef.id, "payment.denied", logEntry.createdAt);
 
   // Update balance: move from pending back to outstanding
   await updateUserSeasonBalance(
@@ -758,7 +670,6 @@ export async function approveClaimedPayment(
     approvedAt: new Date().toISOString(),
     approvedBy: actorId,
   };
-  batch.set(pRef, updated);
 
   const logColRef = activityLogCol(teamId);
   const logRef = doc(logColRef);
@@ -778,7 +689,9 @@ export async function approveClaimedPayment(
     },
     createdAt: new Date().toISOString(),
   };
+  batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
+  stagePaymentReviewNotification(batch, teamId, existing.userId, paymentId, logRef.id, "payment.approved", logEntry.createdAt);
 
   // Update balance: move from pending to approved
   await updateUserSeasonBalance(

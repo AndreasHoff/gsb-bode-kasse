@@ -1,90 +1,248 @@
 rules_version = '2';
 
-// Firestore Security Rules for GSB Bødekasse
-//
-// Current strategy: allow all operations for authenticated users.
-// Tighten these rules before going to production.
-
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isSignedIn() {
+    function signedIn() {
       return request.auth != null;
     }
 
-    function isAdmin(teamId) {
-      return isSignedIn()
-        && exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid))
-        && get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == "admin";
+    function membershipPath(teamId) {
+      return /databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid);
+    }
+
+    function activeMember(teamId) {
+      return signedIn() && exists(membershipPath(teamId))
+        && get(membershipPath(teamId)).data.isActive == true
+        && get(membershipPath(teamId)).data.role in ["member", "admin"];
+    }
+
+    function admin(teamId) {
+      return activeMember(teamId) && get(membershipPath(teamId)).data.role == "admin";
+    }
+
+    function activityPath(teamId, activityId) {
+      return /databases/$(database)/documents/teams/$(teamId)/activityLog/$(activityId);
+    }
+
+    function paymentPath(teamId, paymentId) {
+      return /databases/$(database)/documents/teams/$(teamId)/payments/$(paymentId);
+    }
+
+    function validTransition(teamId, before, after, action) {
+      return (action == "payment.initiated" && before in ["", "unpaid"] && after == "pending")
+        || (action == "payment.claimed" && before == "pending" && after == "claimed")
+        || (admin(teamId) && (
+          (action == "payment.approved" && before in ["pending", "claimed"] && after == "approved")
+          || (action == "payment.denied" && before == "claimed" && after == "unpaid")
+          || (action == "payment.disputed" && before == "pending" && after == "disputed")
+          || (action == "payment.refunded" && before == "approved" && after == "unpaid")
+          || (action == "payment.reconciled" && before != "approved" && after == "approved")
+        ));
+    }
+
+    function reviewHasNotification(teamId, userId, paymentId, reviewId) {
+      let path = /databases/$(database)/documents/teams/$(teamId)/users/$(userId)/notifications/$(reviewId);
+      return !exists(path) && getAfter(path).data.paymentId == paymentId;
+    }
+
+    function paymentWriteHasEvent(teamId, paymentId, before) {
+      let payment = request.resource.data;
+      let path = activityPath(teamId, payment.activityId);
+      let activity = getAfter(path).data;
+      return !exists(path)
+        && activity.actorId == request.auth.uid && activity.teamId == teamId
+        && activity.entityId == paymentId && activity.entityType == "payment"
+        && activity.metadata.userId == payment.userId && activity.metadata.amount == payment.amount
+        && validTransition(teamId, before, payment.status, activity.action)
+        && (before != "claimed" || !(activity.action in ["payment.approved", "payment.denied"])
+          || reviewHasNotification(teamId, payment.userId, paymentId, payment.activityId));
+    }
+
+    function paymentEventFollowsWrite(teamId, logId, event) {
+      let path = paymentPath(teamId, event.entityId);
+      let payment = getAfter(path).data;
+      return payment.activityId == logId
+        && event.metadata.userId == payment.userId && event.metadata.amount == payment.amount
+        && validTransition(teamId, exists(path) ? get(path).data.status : "", payment.status, event.action);
+    }
+
+    function proposalEditOrWithdrawal(teamId, logId, event) {
+      let path = /databases/$(database)/documents/teams/$(teamId)/fineRuleProposals/$(event.entityId);
+      let before = get(path).data;
+      return event.entityType == "fine_rule_proposal"
+        && before.proposedBy == request.auth.uid && before.status == "pending"
+        && (event.action == "rule.proposal_withdrawn"
+          ? logId == "proposal-withdrawn-" + event.entityId && !existsAfter(path)
+            && event.metadata.title == before.title && event.metadata.amount == before.amount
+          : getAfter(path).data.editActivityId == logId
+            && getAfter(path).data.diff(before).affectedKeys().hasAny(["title", "amount", "description", "emoji"])
+            && event.metadata.title == getAfter(path).data.title && event.metadata.amount == getAfter(path).data.amount);
+    }
+
+    function proposalHasEvent(teamId, proposalId, logId, action) {
+      let path = activityPath(teamId, logId);
+      let event = getAfter(path).data;
+      return !exists(path) && event.teamId == teamId && event.actorId == request.auth.uid
+        && event.entityId == proposalId && event.action == action;
+    }
+
+    function notificationFollowsReview(teamId, userId, notificationId) {
+      let notification = request.resource.data;
+      let path = activityPath(teamId, notificationId);
+      let review = getAfter(path).data;
+      return !exists(path) && notification.id == notificationId
+        && notification.userId == userId && notification.teamId == teamId
+        && notification.type in ["payment.approved", "payment.denied"]
+        && notification.read == false && notification.createdAt is string
+        && review.teamId == teamId && review.actorId == request.auth.uid
+        && review.entityType == "payment" && review.action == notification.type
+        && review.entityId == notification.paymentId && review.metadata.userId == userId
+        && notification.message is string && notification.message.size() <= 120
+        && notification.keys().hasOnly(["id", "teamId", "userId", "type", "paymentId", "message", "read", "createdAt"]);
+    }
+
+    function memberAudit(teamId, data) {
+      let proposal = /databases/$(database)/documents/teams/$(teamId)/fineRuleProposals/$(data.entityId);
+      return (data.action == "rule.proposal_created"
+          && !exists(proposal) && getAfter(proposal).data.proposedBy == request.auth.uid
+          && getAfter(proposal).data.title == data.metadata.title
+          && getAfter(proposal).data.amount == data.metadata.amount)
+        || (data.action == "balance.updated" && data.metadata.userId == request.auth.uid)
+        || (data.action in ["payment.initiated", "payment.claimed"] && data.metadata.userId == request.auth.uid);
     }
 
     match /featureProposals/{proposalId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
-      allow update: if isSignedIn() && (
-        request.resource.data.status == resource.data.status
+      allow read, create: if signedIn();
+      allow update: if signedIn()
+        && request.resource.data.status == resource.data.status
         && request.resource.data.statusUpdatedAt == resource.data.statusUpdatedAt
         && request.resource.data.approvedAt == resource.data.approvedAt
         && request.resource.data.githubIssueId == resource.data.githubIssueId
         && request.resource.data.githubIssueNumber == resource.data.githubIssueNumber
         && request.resource.data.githubIssueUrl == resource.data.githubIssueUrl
         && request.resource.data.githubIssueRepo == resource.data.githubIssueRepo
-        && request.resource.data.exportedToGithubAt == resource.data.exportedToGithubAt
-      );
-      allow delete: if false;
+        && request.resource.data.exportedToGithubAt == resource.data.exportedToGithubAt;
     }
 
     match /users/{userId} {
-      allow read, write: if isSignedIn();
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == userId;
     }
 
-    // Explicitly allow collection group queries on "members"
-    // This is required for getActiveMembershipsForUser() which uses collectionGroup("members")
+    // Membership discovery issues a collection-group query constrained by userId.
     match /{path=**}/members/{memberId} {
-      allow read, write: if isSignedIn();
+      allow list: if signedIn() && resource.data.userId == request.auth.uid;
     }
 
     match /teams/{teamId} {
-      allow read, write: if isSignedIn();
+      allow read: if signedIn();
+      allow update: if admin(teamId);
 
       match /members/{memberId} {
-        allow read, write: if isSignedIn();
+        allow read: if activeMember(teamId) || (signedIn() && request.auth.uid == memberId);
+        allow create, update: if admin(teamId)
+          && request.resource.data.userId == memberId
+          && request.resource.data.role in ["member", "admin"]
+          && request.resource.data.isActive is bool;
       }
 
-      match /seasons/{seasonId} {
-        allow read, write: if isSignedIn();
-      }
-
-      match /userSeasonBalances/{balanceId} {
-        allow read, write: if isSignedIn();
-      }
-
-      match /fineRules/{ruleId} {
-        allow read, write: if isSignedIn();
-      }
-
-      match /fines/{fineId} {
-        allow read, write: if isSignedIn();
-      }
-
-      match /payments/{paymentId} {
-        allow read, write: if isSignedIn();
+      match /activityFeed/{entryId} {
+        allow read: if activeMember(teamId);
       }
 
       match /activityLog/{logId} {
-        allow read, write: if isSignedIn();
+        allow read: if admin(teamId);
+        allow create: if activeMember(teamId)
+          && request.resource.data.teamId == teamId
+          && request.resource.data.actorId == request.auth.uid
+          && request.resource.data.entityId is string
+          && (request.resource.data.action in ["rule.proposal_updated", "rule.proposal_withdrawn"]
+            ? proposalEditOrWithdrawal(teamId, logId, request.resource.data)
+            : admin(teamId) || memberAudit(teamId, request.resource.data))
+          && (!request.resource.data.action.matches("payment\\.(initiated|claimed|approved|denied|disputed|refunded|reconciled)")
+            || paymentEventFollowsWrite(teamId, logId, request.resource.data));
+      }
+
+      match /users/{userId}/notifications/{notificationId} {
+        allow read: if activeMember(teamId) && request.auth.uid == userId;
+        allow create: if admin(teamId) && notificationFollowsReview(teamId, userId, notificationId);
+        allow update: if activeMember(teamId) && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read", "deletedAt"])
+          && (request.resource.data.read == true || request.resource.data.read == resource.data.read)
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["deletedAt"])
+            || request.resource.data.deletedAt is string);
+      }
+
+      match /fineRules/{ruleId} {
+        allow read: if activeMember(teamId);
+        allow create, update: if admin(teamId);
+      }
+
+      match /fines/{fineId} {
+        allow read: if activeMember(teamId);
+        allow create, update: if admin(teamId);
+      }
+
+      match /payments/{paymentId} {
+        allow read: if activeMember(teamId);
+        allow create: if admin(teamId) && request.resource.data.status == "unpaid";
+        allow delete: if admin(teamId);
+        allow update: if activeMember(teamId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "status", "initiatedAt", "approvedAt", "approvedBy", "activityId"
+          ])
+          && (admin(teamId) || (resource.data.userId == request.auth.uid
+            && request.resource.data.status in ["pending", "claimed"]
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "initiatedAt", "activityId"])))
+          && paymentWriteHasEvent(teamId, paymentId, resource.data.status);
+      }
+
+      match /seasons/{seasonId} {
+        allow read: if activeMember(teamId);
+        allow create: if admin(teamId);
+        allow update: if admin(teamId) || (activeMember(teamId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "totalOutstanding", "totalPendingBalance", "totalApprovedBalance"
+          ])
+          && request.resource.data.totalApprovedBalance == resource.data.get("totalApprovedBalance", 0)
+          && request.resource.data.totalPendingBalance >= resource.data.get("totalPendingBalance", 0));
+      }
+
+      match /userSeasonBalances/{balanceId} {
+        allow read: if activeMember(teamId);
+        allow create: if admin(teamId) || (activeMember(teamId) && request.resource.data.userId == request.auth.uid);
+        allow update: if admin(teamId) || (activeMember(teamId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "outstandingBalance", "pendingBalance", "updatedAt"
+          ]));
+      }
+
+      match /interestCharges/{chargeId} {
+        allow read: if activeMember(teamId);
+        allow create: if admin(teamId);
+        allow update: if admin(teamId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["deletedAt"]);
+      }
+
+      match /interestRuns/{runId} {
+        allow read: if activeMember(teamId);
+        allow create: if admin(teamId) && request.resource.data.status == "pending_review";
+        allow update: if admin(teamId) && resource.data.status == "pending_review"
+          && request.resource.data.status in ["pending_review", "skipped"]
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["excludedUserIds", "status"]);
       }
 
       match /fineRuleProposals/{proposalId} {
-        allow read, write: if isSignedIn();
+        allow read: if activeMember(teamId);
+        allow create: if activeMember(teamId) && request.resource.data.proposedBy == request.auth.uid;
+        allow update: if admin(teamId) || (activeMember(teamId)
+          && resource.data.proposedBy == request.auth.uid && resource.data.status == "pending"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["title", "amount", "description", "emoji", "editActivityId"])
+          && proposalHasEvent(teamId, proposalId, request.resource.data.editActivityId, "rule.proposal_updated"));
+        allow delete: if admin(teamId) || (activeMember(teamId) && resource.data.proposedBy == request.auth.uid
+          && resource.data.status == "pending"
+          && proposalHasEvent(teamId, proposalId, "proposal-withdrawn-" + proposalId, "rule.proposal_withdrawn"));
       }
-
-      match /{document=**} {
-        allow read, write: if isSignedIn();
-      }
-    }
-
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }

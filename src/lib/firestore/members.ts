@@ -1,15 +1,17 @@
+import { getFunctions, httpsCallable } from "firebase/functions";
 import {
   getDoc,
   getDocs,
   doc,
   writeBatch,
+  runTransaction,
   collectionGroup,
   query,
   where,
   deleteDoc,
 } from "firebase/firestore";
-import { db } from "../firebase";
-import { membersCol, memberDoc, activityLogCol, finesCol, teamsCol, userDoc, userSeasonBalancesCol, userSeasonBalanceDoc } from "./refs";
+import { auth, db } from "../firebase";
+import { membersCol, memberDoc, activityLogCol, finesCol, userDoc, userSeasonBalancesCol } from "./refs";
 import { membershipConverter } from "./converters";
 import { getUsers } from "./users";
 import type { Membership, ActivityLog, Fine, UserSeasonBalance } from "../../types/domain";
@@ -18,6 +20,13 @@ type MembershipWriteData = Pick<
   Membership,
   "userId" | "role" | "joinedAt" | "isActive"
 >;
+
+export async function joinDefaultTeam(): Promise<Membership | null> {
+  const join = httpsCallable<void, { teamId: string } | null>(getFunctions(), "joinDefaultActivityTeam");
+  const { data } = await join();
+  if (!data) return null;
+  return auth.currentUser ? getMembership(data.teamId, auth.currentUser.uid) : null;
+}
 
 export async function getMemberships(teamId: string): Promise<Membership[]> {
   const snap = await getDocs(membersCol(teamId));
@@ -64,10 +73,27 @@ export async function upsertMembership(
   action: "member.added" | "member.roleChanged",
   teamId: string,
 ): Promise<Membership> {
-  const batch = writeBatch(db);
-
-  // Use userId as the document ID to enable efficient security rule lookups
   const memberRef = memberDoc(teamId, data.userId);
+  const logRef = doc(activityLogCol(teamId));
+
+  if (action === "member.roleChanged") {
+    return runTransaction(db, async (transaction) => {
+      const current = await transaction.get(memberRef);
+      if (!current.exists() || !current.data().isActive) throw new Error("Medlemskabet er ikke aktivt.");
+      const existing = current.data();
+      if (existing.role === data.role) return existing;
+
+      transaction.update(memberRef, { role: data.role });
+      transaction.set(logRef, {
+        id: logRef.id, teamId, actorId, action, entityType: "membership", entityId: memberRef.id,
+        metadata: { userId: data.userId, previousRole: existing.role, role: data.role },
+        createdAt: new Date().toISOString(),
+      } satisfies ActivityLog);
+      return { ...existing, role: data.role };
+    });
+  }
+
+  const batch = writeBatch(db);
   const membershipDoc: MembershipWriteData = {
     userId: data.userId,
     role: data.role,
@@ -77,8 +103,6 @@ export async function upsertMembership(
   const membership: Membership = { ...membershipDoc, id: data.userId, teamId };
   batch.set(memberRef, membershipDoc);
 
-  const logColRef = activityLogCol(teamId);
-  const logRef = doc(logColRef);
   const logEntry: ActivityLog = {
     id: logRef.id,
     teamId,
@@ -102,6 +126,8 @@ export async function upsertMembership(
 export async function backfillTeamMembershipsForAllUsers(
   teamId: string,
 ): Promise<{ created: number; existing: number }> {
+  const actorId = auth.currentUser?.uid;
+  if (!actorId) throw new Error("Log ind for at tilføje medlemmer.");
   const [users, currentMemberships] = await Promise.all([
     getUsers(),
     getMemberships(teamId),
@@ -129,13 +155,13 @@ export async function backfillTeamMembershipsForAllUsers(
       isActive: true,
     };
 
-    batch.set(memberDoc(teamId, user.id), {
-      userId: membership.userId,
-      role: membership.role,
-      joinedAt: membership.joinedAt,
-      isActive: membership.isActive,
-    });
-    pendingWrites += 1;
+    batch.set(memberDoc(teamId, user.id), membership);
+    const audit = doc(activityLogCol(teamId));
+    batch.set(audit, {
+      id: audit.id, teamId, actorId, action: "member.added", entityType: "membership",
+      entityId: user.id, metadata: { userId: user.id }, createdAt: membership.joinedAt,
+    } satisfies ActivityLog);
+    pendingWrites += 2;
     created += 1;
 
     if (pendingWrites >= 450) {
@@ -211,7 +237,7 @@ export async function removeMember(
       action: "fine.deleted",
       entityType: "fine",
       entityId: fineDocSnap.id,
-      metadata: { title: fine.title, amount: fine.amount, reason: "member.removed" },
+      metadata: { title: fine.title, amount: fine.amount, assignedTo: fine.assignedTo, reason: "member.removed" },
       createdAt: now,
     };
     fineBatch.set(fineLogRef, fineLog);

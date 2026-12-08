@@ -1,146 +1,67 @@
 import { useState } from "react";
-import {
-  doc,
-  getDoc,
-  deleteDoc,
-  writeBatch,
-  collection,
-  getFirestore,
-} from "firebase/firestore";
-import type { FineRuleProposal } from "../../types/domain";
+import { doc, runTransaction } from "firebase/firestore";
+import { db } from "../../lib/firebase";
+import { activityLogCol, fineRuleDoc, fineRuleProposalDoc } from "../../lib/firestore/refs";
+import type { ActivityLog, FineRuleProposal } from "../../types/domain";
 
-interface UseProposalApprovalResult {
-  loading: boolean;
-  error: string | null;
-  approveProposal: (
-    teamId: string,
-    proposalId: string,
-    adminId: string,
-  ) => Promise<string>; // Returns new ruleId
-  denyProposal: (teamId: string, proposalId: string, adminId: string) => Promise<void>;
-}
-
-export function useProposalApproval(): UseProposalApprovalResult {
+export function useProposalApproval() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const approveProposal = async (
-    teamId: string,
-    proposalId: string,
-    adminId: string,
-  ): Promise<string> => {
+  async function review(teamId: string, proposalId: string, adminId: string, approved: boolean) {
     setLoading(true);
     setError(null);
+    const proposalRef = fineRuleProposalDoc(teamId, proposalId);
+    const ruleRef = fineRuleDoc(teamId, `proposal-${proposalId}`);
+    const logRef = doc(activityLogCol(teamId));
 
     try {
-      const db = getFirestore();
+      return await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(proposalRef);
+        if (!snapshot.exists()) {
+          if (approved && (await transaction.get(ruleRef)).exists()) return ruleRef.id;
+          throw new Error("Forslag blev ikke fundet");
+        }
 
-      // Get the proposal from teams/{teamId}/fineRuleProposals/{proposalId}
-      const proposalSnap = await getDoc(
-        doc(db, "teams", teamId, "fineRuleProposals", proposalId)
-      );
-      if (!proposalSnap.exists()) {
-        throw new Error("Forslag blev ikke fundet");
-      }
-
-      const proposal = proposalSnap.data() as FineRuleProposal;
-
-      const batch = writeBatch(db);
-
-      // Create new FineRule in teams/{teamId}/fineRules/{ruleId}
-      const ruleRef = doc(collection(db, "teams", teamId, "fineRules"));
-      batch.set(ruleRef, {
-        teamId: proposal.teamId,
-        title: proposal.title,
-        description: proposal.description || null,
-        amount: proposal.amount,
-        emoji: proposal.emoji || null,
-        isActive: true,
-        createdBy: adminId,
-        createdAt: new Date().toISOString(),
+        const proposal = snapshot.data() as FineRuleProposal;
+        const now = new Date().toISOString();
+        const metadata = { title: proposal.title, amount: proposal.amount };
+        if (approved) {
+          const createdLog = doc(activityLogCol(teamId));
+          transaction.set(ruleRef, {
+            id: ruleRef.id, teamId, ...metadata,
+            ...(proposal.description && { description: proposal.description }),
+            ...(proposal.emoji && { emoji: proposal.emoji }),
+            isActive: true, createdBy: adminId, createdAt: now,
+          });
+          transaction.set(createdLog, {
+            id: createdLog.id, teamId, actorId: adminId, action: "rule.created",
+            entityType: "fineRule", entityId: ruleRef.id, metadata, createdAt: now,
+          } satisfies ActivityLog);
+        }
+        transaction.set(logRef, {
+          id: logRef.id, teamId, actorId: adminId,
+          action: approved ? "rule.proposal_approved" : "rule.proposal_denied",
+          entityType: "fine_rule_proposal", entityId: proposalId,
+          metadata, createdAt: now,
+        } satisfies ActivityLog);
+        transaction.delete(proposalRef);
+        return ruleRef.id;
       });
-
-      // Create ActivityLog entry in teams/{teamId}/activityLog/{entryId}
-      const activityLogRef = doc(collection(db, "teams", teamId, "activityLog"));
-      batch.set(activityLogRef, {
-        teamId: proposal.teamId,
-        actorId: adminId,
-        action: "rule.proposed_approved",
-        entityType: "fine_rule_proposal",
-        entityId: proposalId,
-        metadata: {
-          proposedByName: proposal.proposedByName,
-          ruleId: ruleRef.id,
-        },
-        createdAt: new Date().toISOString(),
-      });
-
-      // Delete the proposal from teams/{teamId}/fineRuleProposals/{proposalId}
-      batch.delete(doc(db, "teams", teamId, "fineRuleProposals", proposalId));
-
-      await batch.commit();
-
-      return ruleRef.id;
-    } catch (err) {
-      const errorMessage =
-        err instanceof Error ? err.message : "Kunne ikke godkende forslaget. Prøv igen.";
-      setError(errorMessage);
-      throw err;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Kunne ikke behandle forslaget. Prøv igen.");
+      throw reason;
     } finally {
       setLoading(false);
     }
+  }
+
+  return {
+    loading,
+    error,
+    approveProposal: (teamId: string, proposalId: string, adminId: string) => review(teamId, proposalId, adminId, true),
+    denyProposal: async (teamId: string, proposalId: string, adminId: string) => {
+      await review(teamId, proposalId, adminId, false);
+    },
   };
-
-  const denyProposal = async (
-    teamId: string,
-    proposalId: string,
-    adminId: string,
-  ): Promise<void> => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      const db = getFirestore();
-
-      // Get the proposal first to get metadata
-      const proposalSnap = await getDoc(
-        doc(db, "teams", teamId, "fineRuleProposals", proposalId)
-      );
-      if (!proposalSnap.exists()) {
-        throw new Error("Forslag blev ikke fundet");
-      }
-
-      const proposal = proposalSnap.data() as FineRuleProposal;
-
-      const batch = writeBatch(db);
-
-      // Create ActivityLog entry in teams/{teamId}/activityLog/{entryId}
-      const activityLogRef = doc(collection(db, "teams", teamId, "activityLog"));
-      batch.set(activityLogRef, {
-        teamId: proposal.teamId,
-        actorId: adminId,
-        action: "rule.proposed_denied",
-        entityType: "fine_rule_proposal",
-        entityId: proposalId,
-        metadata: {
-          proposedByName: proposal.proposedByName,
-        },
-        createdAt: new Date().toISOString(),
-      });
-
-      // Delete the proposal from teams/{teamId}/fineRuleProposals/{proposalId}
-      batch.delete(doc(db, "teams", teamId, "fineRuleProposals", proposalId));
-
-      await batch.commit();
-    } catch (err) {
-      const errorMessage =
-        err instanceof Error ? err.message : "Kunne ikke afvise forslaget. Prøv igen.";
-      setError(errorMessage);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return { loading, error, approveProposal, denyProposal };
 }

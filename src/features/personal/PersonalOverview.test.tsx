@@ -27,8 +27,9 @@ vi.mock("../../lib/firestore", () => ({
   subscribeToPaymentsForUser: mocks.subscribeToPaymentsForUserMock,
 }));
 
+vi.mock("../../lib/firestore/payments", () => ({ claimPayment: vi.fn() }));
+
 // Suppress MobilePay deep-link navigation in tests
-vi.stubGlobal("location", { assign: vi.fn() });
 vi.stubGlobal("open", vi.fn());
 
 const activeSeason = {
@@ -144,77 +145,35 @@ describe("PersonalOverview", () => {
     expect(screen.getByText("Skylder")).toBeInTheDocument();
   });
 
-  it("calls createCombinedPayment when user confirms payment after opening MobilePay", async () => {
+  it("registers the payment before opening MobilePay and offers the member a claim", async () => {
     setupDefaultMocks(true);
     const user = userEvent.setup();
-
-    const pendingPayment: Payment = { 
-      ...unpaidPayment, 
-      fineIds: ["fine-1"],
-      status: "pending", 
-      initiatedAt: "2026-06-01T11:00:00.000Z" 
-    };
-    mocks.createCombinedPaymentMock.mockResolvedValue(pendingPayment);
-
-    // After the payment creation, component reloads and shows pending payment
-    mocks.getPaymentsForUserMock
-      .mockResolvedValueOnce([unpaidPayment])   // initial load
-      .mockResolvedValue([pendingPayment]);       // reload after payment created
-
+    const pendingPayment = { ...unpaidPayment, status: "pending" as const };
+    let finishRegistration!: (payment: Payment) => void;
+    mocks.createCombinedPaymentMock.mockReturnValue(new Promise<Payment>((resolve) => {
+      finishRegistration = resolve;
+    }));
+    mocks.getPaymentsForUserMock.mockResolvedValueOnce([unpaidPayment]).mockResolvedValue([pendingPayment]);
     render(<PersonalOverview teamId="team-1" userId="user-1" />);
 
-    const payButton = await screen.findByRole("button", { name: "Betal bøde" });
-    await user.click(payButton);
-
-    // Should show pre-payment dialog
-    expect(await screen.findByText("Du er ved at betale:")).toBeInTheDocument();
-    expect(screen.getAllByText("For sent til træning").length).toBeGreaterThan(0);
+    await user.click(await screen.findByRole("button", { name: "Betal bøde" }));
     expect(screen.getByText("I alt: 50 kr.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Åbn MobilePay" }));
+    expect(mocks.createCombinedPaymentMock).toHaveBeenCalledWith("team-1", ["fine-1"], "user-1", 50, "user-1", []);
+    expect(window.open).not.toHaveBeenCalled();
 
-    // Click "Åbn MobilePay"
-    const openMobilePayButton = screen.getByRole("button", { name: "Åbn MobilePay" });
-    await user.click(openMobilePayButton);
-
-    // Should show post-payment confirmation dialog
-    expect(await screen.findByText("Har du gennemført betalingen?")).toBeInTheDocument();
-
-    // Click "Ja" to confirm
-    const yesButton = screen.getByRole("button", { name: "Ja" });
-    await user.click(yesButton);
-
-    await waitFor(() => {
-      expect(mocks.createCombinedPaymentMock).toHaveBeenCalledWith(
-        "team-1", 
-        ["fine-1"], 
-        "user-1", 
-        50, 
-        "user-1",
-        []
-      );
-    });
-
-    // The fine should now be in the "Afventer godkendelse" section
-    await waitFor(() => {
-      expect(screen.getByText("Afventer godkendelse")).toBeInTheDocument();
-    });
+    await act(async () => finishRegistration(pendingPayment));
+    expect(window.open).toHaveBeenCalledWith("https://qr.mobilepay.dk/box/test", "_blank", "noopener,noreferrer");
+    expect(await screen.findByRole("button", { name: "Bekræft at betaling er foretaget" })).toBeInTheDocument();
   });
 
-  it("renders pending fines in the 'Afventer godkendelse' section", async () => {
-    const pendingPayment: Payment = { 
-      ...unpaidPayment, 
-      fineIds: ["fine-1"],
-      status: "pending", 
-      initiatedAt: "2026-06-01T11:00:00.000Z" 
-    };
-    mocks.getPaymentsForUserMock.mockResolvedValue([pendingPayment]);
-
+  it("shows a claimed fine as awaiting admin approval", async () => {
+    mocks.getPaymentsForUserMock.mockResolvedValue([{ ...unpaidPayment, status: "claimed" }]);
     render(<PersonalOverview teamId="team-1" userId="user-1" />);
 
-    expect(await screen.findByText("Afventer godkendelse")).toBeInTheDocument();
-    expect(screen.getByText("For sent til træning")).toBeInTheDocument();
-
-    // There should be no "Betal" button for pending fines
-    expect(screen.queryByRole("button", { name: /Betal/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Afventer godkendelse" })).toHaveTextContent("For sent til træning");
+    expect(screen.queryByRole("button", { name: "Bekræft at betaling er foretaget" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Betal bøde" })).not.toBeInTheDocument();
   });
 
   it("renders approved fines in the 'Vis betalte bøder' collapsible section", async () => {
@@ -269,92 +228,16 @@ describe("PersonalOverview", () => {
     expect(screen.queryByRole("button", { name: /Betal/ })).not.toBeInTheDocument();
   });
 
-  it("recovers post-payment dialog from sessionStorage when user returns from MobilePay", async () => {
-    setupDefaultMocks(true);
-
-    // Simulate the case where payment data was stored before opening MobilePay
-    const paymentDraft = {
-      fineIds: ["fine-1"],
-      interestChargeIds: [],
-      amount: 50,
-      titles: ["For sent til træning"],
-    };
-    window.sessionStorage.setItem(
-      "gsb:pending-payment:team-1:user-1",
-      JSON.stringify(paymentDraft),
-    );
-
-    render(<PersonalOverview teamId="team-1" userId="user-1" />);
-
-    // The post-payment confirmation dialog should be shown automatically
-    expect(await screen.findByText("Har du gennemført betalingen?")).toBeInTheDocument();
-
-    // Dialog should have the correct fine title
-    expect(screen.getByText("For sent til træning")).toBeInTheDocument();
-
-    // sessionStorage should still have the data at this point
-    const stored = window.sessionStorage.getItem("gsb:pending-payment:team-1:user-1");
-    expect(stored).toBe(JSON.stringify(paymentDraft));
-
-    // Cleanup
-    window.sessionStorage.removeItem("gsb:pending-payment:team-1:user-1");
-  });
-
-  it("clears sessionStorage after payment is confirmed", async () => {
+  it("does not register or open MobilePay when the member cancels before paying", async () => {
     setupDefaultMocks(true);
     const user = userEvent.setup();
-
-    const pendingPayment: Payment = { 
-      ...unpaidPayment, 
-      fineIds: ["fine-1"],
-      status: "pending", 
-      initiatedAt: "2026-06-01T11:00:00.000Z" 
-    };
-    mocks.createCombinedPaymentMock.mockResolvedValue(pendingPayment);
-    mocks.getPaymentsForUserMock
-      .mockResolvedValueOnce([unpaidPayment])
-      .mockResolvedValue([pendingPayment]);
-
     render(<PersonalOverview teamId="team-1" userId="user-1" />);
 
-    const payButton = await screen.findByRole("button", { name: "Betal bøde" });
-    await user.click(payButton);
+    await user.click(await screen.findByRole("button", { name: "Betal bøde" }));
+    await user.click(screen.getByRole("button", { name: "Annuller" }));
 
-    const openMobilePayButton = screen.getByRole("button", { name: "Åbn MobilePay" });
-    await user.click(openMobilePayButton);
-
-    // At this point, sessionStorage should have the payment data
-    expect(window.sessionStorage.getItem("gsb:pending-payment:team-1:user-1")).toBeTruthy();
-
-    const yesButton = screen.getByRole("button", { name: "Ja" });
-    await user.click(yesButton);
-
-    // After confirming, sessionStorage should be cleared
-    await waitFor(() => {
-      expect(window.sessionStorage.getItem("gsb:pending-payment:team-1:user-1")).toBeNull();
-    });
-  });
-
-  it("clears sessionStorage when user cancels post-payment dialog", async () => {
-    setupDefaultMocks(true);
-    const user = userEvent.setup();
-
-    render(<PersonalOverview teamId="team-1" userId="user-1" />);
-
-    const payButton = await screen.findByRole("button", { name: "Betal bøde" });
-    await user.click(payButton);
-
-    const openMobilePayButton = screen.getByRole("button", { name: "Åbn MobilePay" });
-    await user.click(openMobilePayButton);
-
-    // At this point, sessionStorage should have the payment data
-    expect(window.sessionStorage.getItem("gsb:pending-payment:team-1:user-1")).toBeTruthy();
-
-    const noButton = screen.getByRole("button", { name: "Nej" });
-    await user.click(noButton);
-
-    // After canceling, sessionStorage should be cleared
-    expect(window.sessionStorage.getItem("gsb:pending-payment:team-1:user-1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Åbn MobilePay" })).not.toBeInTheDocument();
+    expect(mocks.createCombinedPaymentMock).not.toHaveBeenCalled();
+    expect(window.open).not.toHaveBeenCalled();
   });
 });
-

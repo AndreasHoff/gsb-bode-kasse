@@ -66,7 +66,7 @@ describe("softDeleteInterestCharge", () => {
         action: "interest.deleted",
         actorId: "admin-1",
         entityId: "charge-1",
-        metadata: { userId: "user-1", amount: 5 },
+        metadata: { userId: "user-1", amount: 5, chargedOn: legacyCharge.chargedOn },
       }),
     );
   });
@@ -78,7 +78,7 @@ describe("softDeleteInterestCharge", () => {
 
     expect(transaction.set).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ metadata: { userId: "user-1", amount: 5, month: "2026-11" } }),
+      expect.objectContaining({ metadata: { userId: "user-1", amount: 5, chargedOn: legacyCharge.chargedOn, month: "2026-11" } }),
     );
   });
 

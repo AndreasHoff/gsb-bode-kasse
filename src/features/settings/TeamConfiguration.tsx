@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
-import { getTeam } from "../../lib/firestore/teams";
+import { getTeam, updateMobilePayDestination } from "../../lib/firestore/teams";
 import { getActiveSeason, closeSeason } from "../../lib/firestore";
-import { updateDoc, doc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
 import type { Team, Season } from "../../types/domain";
 import { formatRelativeTime } from "../../lib/utils";
 
@@ -58,10 +56,7 @@ export default function TeamConfiguration({ teamId, actorId, onSeasonClosed }: P
     setSuccess(false);
 
     try {
-      const teamRef = doc(db, "teams", teamId);
-      await updateDoc(teamRef, {
-        mobilePayBoxUrl: mobilePayBoxUrl.trim() || null,
-      });
+      await updateMobilePayDestination(teamId, mobilePayBoxUrl, actorId);
 
       setTeam({ ...team, mobilePayBoxUrl: mobilePayBoxUrl.trim() || undefined });
       setSuccess(true);

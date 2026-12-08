@@ -8,8 +8,6 @@ const mocks = vi.hoisted(() => ({
   getClaimedPaymentsMock: vi.fn(),
   approveClaimedPaymentMock: vi.fn(),
   denyPaymentMock: vi.fn(),
-  createApprovedNotificationMock: vi.fn(),
-  createDeniedNotificationMock: vi.fn(),
   getUserProfileMock: vi.fn(),
   getFineMock: vi.fn(),
 }));
@@ -18,11 +16,6 @@ vi.mock("../../lib/firestore/payments", () => ({
   getClaimedPayments: mocks.getClaimedPaymentsMock,
   approveClaimedPayment: mocks.approveClaimedPaymentMock,
   denyPayment: mocks.denyPaymentMock,
-}));
-
-vi.mock("../../lib/firestore/notifications", () => ({
-  createApprovedNotification: mocks.createApprovedNotificationMock,
-  createDeniedNotification: mocks.createDeniedNotificationMock,
 }));
 
 vi.mock("../../lib/firestore/users", () => ({
@@ -50,8 +43,6 @@ describe("AdminApproval", () => {
     mocks.getFineMock.mockResolvedValue({ title: "For sent til træning" });
     mocks.approveClaimedPaymentMock.mockResolvedValue(undefined);
     mocks.denyPaymentMock.mockResolvedValue(undefined);
-    mocks.createApprovedNotificationMock.mockResolvedValue(undefined);
-    mocks.createDeniedNotificationMock.mockResolvedValue(undefined);
   });
 
   it("shows access denied message for members", () => {
@@ -97,7 +88,6 @@ describe("AdminApproval", () => {
 
     await waitFor(() => {
       expect(mocks.approveClaimedPaymentMock).toHaveBeenCalledWith("team-1", "payment-1", "admin-1");
-      expect(mocks.createApprovedNotificationMock).toHaveBeenCalledWith("team-1", "user-1", "payment-1");
     });
     await waitFor(() => {
       expect(screen.queryByText("Morten")).not.toBeInTheDocument();
@@ -121,7 +111,6 @@ describe("AdminApproval", () => {
 
     await waitFor(() => {
       expect(mocks.denyPaymentMock).toHaveBeenCalledWith("team-1", "payment-1", "admin-1");
-      expect(mocks.createDeniedNotificationMock).toHaveBeenCalledWith("team-1", "user-1", "payment-1");
     });
     await waitFor(() => {
       expect(screen.queryByText("Morten")).not.toBeInTheDocument();

@@ -8,7 +8,6 @@ import AssignFine from "./features/fines/AssignFine";
 import AwardTournamentCredit from "./features/credits/AwardTournamentCredit";
 import Evangeliet from "./features/evangeliet/Evangeliet";
 import ActivityLog from "./features/activity/ActivityLog";
-import { changeMemberRole } from "./services/membershipService";
 import WelcomeAuth from "./features/auth/WelcomeAuth";
 import Proposals from "./features/proposals/Proposals";
 import UserProfile from "./features/profile/UserProfile";
@@ -18,7 +17,7 @@ import PatchNotesPage from "./features/patch-notes/PatchNotes";
 import BottomNavbar from "./components/BottomNavbar";
 import UndoToast from "./components/UndoToast";
 import AdminSettings from "./features/settings/AdminSettings";
-import { canAssignFines, canApprovePayments } from "./lib/permissions";
+import { canAssignFines, canApprovePayments, canViewActivityLog } from "./lib/permissions";
 import {
   ensurePersistentAuth,
   onAuthChange,
@@ -29,11 +28,13 @@ import {
 import {
   ensureUserProfile,
   getActiveMembershipsForUser,
-  getTeams,
+  getMembership,
+  getActiveSeason,
+  getUserSeasonBalance,
   bulkSoftDeleteFines,
-  upsertMembership,
+  joinDefaultTeam,
 } from "./lib/firestore";
-import type { Role, Membership } from "./types/domain";
+import type { Role } from "./types/domain";
 import "./App.css";
 
 type Tab =
@@ -59,10 +60,9 @@ function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
   const [displayName, setDisplayName] = useState("");
-  const [userEmail, setUserEmail] = useState("");
   const [teamId, setTeamId] = useState("");
   const [userRole, setUserRole] = useState<Role | null>(null);
-  const [membership, setMembership] = useState<Membership | null>(null);
+  const [userEmail, setUserEmail] = useState("");
   const [userId, setUserId] = useState("");
   const [viewingMember, setViewingMember] = useState<SelectedMember | null>(null);
   const [holdRevision, setHoldRevision] = useState(0);
@@ -127,10 +127,10 @@ function App() {
         setStatus("signed-out");
         setActiveTab("overview");
         setDisplayName("");
-        setUserEmail("");
         setTeamId("");
         setUserRole(null);
         setUserId("");
+        setUserEmail("");
         return;
       }
 
@@ -151,85 +151,20 @@ function App() {
           email: user.email || "ukendt@bruger.local",
           avatarUrl: user.photoURL || undefined,
         });
-        const rawUserProfile = userProfile as unknown as Record<string, unknown>;
         setUserEmail(userProfile.email);
         const memberships = await getActiveMembershipsForUser(user.uid);
 
-        if (memberships.length === 0) {
-          const teams = await getTeams();
-
-          const defaultTeam =
-            teams.find((team) => team.slug.trim().toLowerCase() === "gsb") ||
-            teams.find((team) => team.name.trim().toLowerCase() === "gsb") ||
-            teams[0];
-
-          if (!defaultTeam) {
-            setDisplayName(userProfile.name);
-            setTeamId("");
-            setUserRole(null);
-            setUserId(user.uid);
-            setStatus("no-membership");
-            return;
-          }
-
-          const createdMembership = await upsertMembership(
-            {
-              userId: user.uid,
-              role: "member",
-              joinedAt: new Date().toISOString(),
-              isActive: true,
-            },
-            user.uid,
-            "member.added",
-            defaultTeam.id,
-          );
-
-          console.log("[auth] Session trace:", {
-            authUid: user.uid,
-            usersDocumentPath: `users/${user.uid}`,
-            usersDocument: {
-              createdAt: userProfile.createdAt,
-              email: userProfile.email,
-              name: userProfile.name,
-              role: rawUserProfile.role ?? null,
-            },
-            membershipDocumentPath: `teams/${defaultTeam.id}/members/${createdMembership.id}`,
-            membershipDocument: {
-              role: createdMembership.role,
-              userId: createdMembership.userId,
-              isActive: createdMembership.isActive,
-            },
-            note: "No active membership existed, so the app created one with role 'member'.",
-          });
-
-          setUserId(user.uid);
-          setTeamId(defaultTeam.id);
-          setUserRole(createdMembership.role);
+        const primaryMembership = memberships[0] ?? await joinDefaultTeam();
+        if (!isAlive) return;
+        if (!primaryMembership) {
           setDisplayName(userProfile.name);
-          setStatus("ready");
+          setTeamId("");
+          setUserRole(null);
+          setUserId(user.uid);
+          setStatus("no-membership");
           return;
         }
 
-        const primaryMembership = memberships[0];
-
-        console.log("[auth] Session trace:", {
-          authUid: user.uid,
-          usersDocumentPath: `users/${user.uid}`,
-          usersDocument: {
-            createdAt: userProfile.createdAt,
-            email: userProfile.email,
-            name: userProfile.name,
-            role: rawUserProfile.role ?? null,
-          },
-          membershipDocumentPath: `teams/${primaryMembership.teamId}/members/${primaryMembership.id}`,
-          membershipDocument: {
-            role: primaryMembership.role,
-            userId: primaryMembership.userId,
-            isActive: primaryMembership.isActive,
-          },
-        });
-        
-        setMembership(primaryMembership);
         setUserId(user.uid);
         setTeamId(primaryMembership.teamId);
         setUserRole(primaryMembership.role);
@@ -386,12 +321,14 @@ function App() {
   
   // Bottom navbar items - filter out evangeliet for non-admins
   const bottomNavbarItems = primaryMenuItems.filter(
-    (item) => item.tab !== "evangeliet" || userRole === "admin"
+    (item) => (item.tab !== "evangeliet" || userRole === "admin") &&
+      (item.tab !== "activity" || canViewActivityLog(userRole))
   );
   
   // Sidemenu starts with primary items, also filtered for evangeliet
   const menuItems = primaryMenuItems.filter(
-    (item) => item.tab !== "evangeliet" || userRole === "admin"
+    (item) => (item.tab !== "evangeliet" || userRole === "admin") &&
+      (item.tab !== "activity" || canViewActivityLog(userRole))
   );
 
   if (canAssignFines(userRole)) {
@@ -413,36 +350,21 @@ function App() {
     { tab: "patch-notes", label: "Patchnoter", emoji: "📝" },
   );
 
-  const toggleRole = async () => {
-    if (!membership) {
-      console.error("No membership loaded");
-      return;
-    }
-
-    console.log("Current role:", userRole);
-    const newRole = membership.role === "admin"
-      ? "member"
-      : "admin";
-
-    try {
-      await changeMemberRole(
-        membership,
-        newRole,
-        userId,
-        teamId,
-      );
-
-      setUserRole(newRole);
-
-      setMembership({
-        ...membership,
-        role: newRole,
-      });
-      console.log("Role changed successfully to:", newRole);
-  } catch (error) {
-    console.error("Failed to change role:", error);
+  async function openActivityMember(memberId: string, name: string) {
+    const [target, season] = await Promise.all([
+      getMembership(teamId, memberId),
+      getActiveSeason(teamId),
+    ]);
+    if (!target?.isActive || !season) throw new Error("Member context unavailable");
+    const balance = await getUserSeasonBalance(memberId, teamId, season.id);
+    setViewingMember({
+      userId: memberId,
+      name,
+      season,
+      balance,
+      interestTotal: balance?.interestBalance ?? 0,
+    });
   }
-  };
 
   return (
     <div className="app-shell">
@@ -456,13 +378,6 @@ function App() {
       )}
       {isSideMenuOpen && (
         <aside id="app-side-menu" className="app-side-menu app-side-menu--open">
-          <div className="app-side-menu__header">
-            {userEmail === "mchoffn@hotmail.com" && (
-              <button type="button" onClick={toggleRole}>
-                Skift rolle {userRole}
-              </button>
-            )}
-          </div>
           <nav className="app-side-menu__nav">
             {menuItems.map((item) => (
               <button
@@ -675,7 +590,9 @@ function App() {
           />
         )}
         {!viewingMember && activeTab === "evangeliet" && <Evangeliet teamId={teamId} />}
-        {!viewingMember && activeTab === "activity" && <ActivityLog teamId={teamId} />}
+        {!viewingMember && activeTab === "activity" && canViewActivityLog(userRole) && (
+          <ActivityLog key={teamId} teamId={teamId} onOpenMember={activeSeasonId ? openActivityMember : undefined} />
+        )}
         {!viewingMember && activeTab === "proposals" && <Proposals />}
         {!viewingMember && activeTab === "patch-notes" && (
           <PatchNotesPage colorTheme={colorTheme} />

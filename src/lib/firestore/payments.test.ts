@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => {
     mockBatch,
     mockDoc: vi.fn(() => ({ id: `mock-${Math.random().toString(36).slice(2)}` })),
     mockGetDoc: vi.fn(),
+    getFine: vi.fn().mockResolvedValue({ seasonId: "season-1" }),
+    updateUserSeasonBalance: vi.fn(),
     mockWriteBatch: vi.fn(() => mockBatch),
     paymentDocMock: vi.fn((teamId: string, paymentId: string) => ({ teamId, paymentId })),
     activityLogColMock: vi.fn((teamId: string) => ({ teamId })),
@@ -32,6 +34,14 @@ vi.mock("../firebase", () => ({
 vi.mock("./refs", () => ({
   paymentDoc: mocks.paymentDocMock,
   activityLogCol: mocks.activityLogColMock,
+}));
+
+vi.mock("./fines", () => ({
+  getFine: mocks.getFine,
+}));
+
+vi.mock("./balances", () => ({
+  updateUserSeasonBalance: mocks.updateUserSeasonBalance,
 }));
 
 // Import after mocks are set up
@@ -60,6 +70,11 @@ describe("initiatePayment", () => {
 
     expect(result.status).toBe("pending");
     expect(result.initiatedAt).toBeDefined();
+    expect(mocks.getFine).toHaveBeenCalledWith("team-1", "fine-1");
+    expect(mocks.updateUserSeasonBalance).toHaveBeenCalledWith(
+      "user-1", "team-1", "season-1", { outstandingBalance: -50, pendingBalance: 50 },
+      "payment.initiated", "user-1", mocks.mockBatch,
+    );
 
     // Batch should write the updated payment and a log entry
     expect(mocks.mockBatch.set).toHaveBeenCalledTimes(2);
@@ -179,7 +194,7 @@ describe("disputePayment", () => {
   });
 });
 
-describe("Full E2E simulated payment flow", () => {
+describe("Payment transition sequences", () => {
   /**
    * Simulates the complete flow:
    *   Admin assigns fine → member initiates payment → admin approves.

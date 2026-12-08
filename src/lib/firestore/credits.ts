@@ -127,6 +127,7 @@ export async function awardTournamentCredit(
         assignedTo: [userId],
         seasonId,
         paymentId: creditPayment.id,
+        accountingPurpose: "tournamentCredit",
       },
       createdAt: new Date().toISOString(),
     };

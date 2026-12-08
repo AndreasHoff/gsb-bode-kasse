@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   collection,
-  addDoc,
   writeBatch,
   getFirestore,
   doc,
@@ -56,9 +55,9 @@ export function useProposalSubmit(): UseProposalSubmitResult {
         teamId,
         seasonId,
         title: data.title.trim(),
-        description: data.description?.trim(),
+        ...(data.description?.trim() && { description: data.description.trim() }),
         amount: data.amount,
-        emoji: data.emoji?.trim(),
+        ...(data.emoji?.trim() && { emoji: data.emoji.trim() }),
         status: "pending",
         proposedBy: userId,
         proposedByName: userName,
@@ -76,8 +75,8 @@ export function useProposalSubmit(): UseProposalSubmitResult {
         entityType: "fine_rule_proposal",
         entityId: proposalRef.id,
         metadata: {
-          proposedByName: userName,
-          proposalTitle: data.title,
+          title: proposal.title,
+          amount: proposal.amount,
         },
         createdAt: new Date().toISOString(),
       });
