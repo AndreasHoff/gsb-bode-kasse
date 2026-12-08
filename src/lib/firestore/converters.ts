@@ -137,6 +137,8 @@ interface PaymentDoc extends DocumentData {
   initiatedAt?: Timestamp;
   approvedAt?: Timestamp;
   approvedBy?: string;
+  seasonId?: string;
+  activityId?: string;
 }
 
 interface InterestChargeDoc extends DocumentData {
@@ -431,6 +433,8 @@ export const paymentConverter: FirestoreDataConverter<Payment, PaymentDoc> = {
         approvedAt: Timestamp.fromDate(new Date(p.approvedAt)),
       }),
       ...(p.approvedBy !== undefined && { approvedBy: p.approvedBy }),
+      ...(p.seasonId !== undefined && { seasonId: p.seasonId }),
+      ...(p.activityId !== undefined && { activityId: p.activityId }),
     };
   },
   fromFirestore(snapshot: QueryDocumentSnapshot<PaymentDoc>): Payment {
@@ -446,6 +450,8 @@ export const paymentConverter: FirestoreDataConverter<Payment, PaymentDoc> = {
       initiatedAt: toIsoOpt(d.initiatedAt),
       approvedAt: toIsoOpt(d.approvedAt),
       approvedBy: d.approvedBy,
+      ...(d.seasonId !== undefined && { seasonId: d.seasonId }),
+      ...(d.activityId !== undefined && { activityId: d.activityId }),
     };
   },
 };
@@ -566,7 +572,7 @@ export const activityLogConverter: FirestoreDataConverter<ActivityLog, ActivityL
       id: snapshot.id,
       teamId: d.teamId,
       actorId: d.actorId,
-      action: d.action,
+      action: d.action as ActivityLog["action"],
       entityType: d.entityType,
       entityId: d.entityId,
       metadata: d.metadata,

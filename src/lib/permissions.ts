@@ -41,7 +41,7 @@ export function canManageSeasons(role: Role | null): boolean {
 
 /** Returns true if the given role can view the activity log */
 export function canViewActivityLog(role: Role | null): boolean {
-  return hasAdminAccess(role);
+  return role === "member" || role === "admin";
 }
 
 /** Returns true if the given role can manage fine rules */

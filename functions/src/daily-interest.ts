@@ -18,20 +18,20 @@ function copenhagenMonthStart(year: number, zeroBasedMonth: number) {
   return new Date(utc - Number(match[1]) * 60 * 60 * 1000);
 }
 
-export function getInterestPeriod(now: Date) {
+export function getInterestPeriod(now: Date, approvedMonth?: string) {
   const parts = copenhagenDate.formatToParts(now);
   const year = Number(parts.find((part) => part.type === "year")?.value);
   const month = Number(parts.find((part) => part.type === "month")?.value);
   const day = parts.find((part) => part.type === "day")?.value;
-  const previousMonthStart = copenhagenMonthStart(year, month - 2);
-  const currentMonthStart = copenhagenMonthStart(year, month - 1);
   const previousYear = month === 1 ? year - 1 : year;
   const previousMonth = month === 1 ? 12 : month - 1;
+  const chargeMonth = approvedMonth ?? `${previousYear}-${String(previousMonth).padStart(2, "0")}`;
+  const [chargeYear, chargeMonthNumber] = chargeMonth.split("-").map(Number);
   return {
     chargedOn: `${year}-${String(month).padStart(2, "0")}-${day}`,
-    month: `${previousYear}-${String(previousMonth).padStart(2, "0")}`,
-    previousMonthStart: Timestamp.fromDate(previousMonthStart),
-    currentMonthStart: Timestamp.fromDate(currentMonthStart),
+    month: chargeMonth,
+    previousMonthStart: Timestamp.fromDate(copenhagenMonthStart(chargeYear, chargeMonthNumber - 1)),
+    currentMonthStart: Timestamp.fromDate(copenhagenMonthStart(chargeYear, chargeMonthNumber)),
   };
 }
 
@@ -42,13 +42,14 @@ export async function chargeMemberInterest(
   run: DocumentReference,
   userId: string,
   period: ReturnType<typeof getInterestPeriod>,
+  approvedBy?: string,
 ): Promise<boolean> {
   const { chargedOn, month, previousMonthStart, currentMonthStart } = period;
   const teamId = team.id;
   const chargeId = `${teamId}_${userId}_${month}_${chargedOn}`;
   const charges = team.collection("interestCharges");
   const charge = charges.doc(chargeId);
-  const activity = team.collection("activityLog").doc();
+  const activity = team.collection("activityLog").doc(`interest-${chargeId}`);
   const season = team.collection("seasons").doc(seasonId);
   const member = team.collection("members").doc(userId);
   const fines = team.collection("fines").where("assignedTo", "array-contains", userId)
@@ -105,12 +106,18 @@ export async function chargeMemberInterest(
     const details = { userId, amount: interestAmount, chargedOn, month, triggeringFineIds };
     transaction.create(charge, { ...details, teamId, seasonId, reason: "monthly_outstanding_fine_interest", createdAt });
     transaction.create(activity, {
-      teamId, actorId: "system", action: "interest.charged", entityType: "interestCharge",
+      teamId, actorId: approvedBy ?? "system", action: "interest.charged", entityType: "interestCharge",
       entityId: chargeId, metadata: details, createdAt,
     });
     if (balances.docs[0]) {
       transaction.update(balances.docs[0].ref, { interestBalance: FieldValue.increment(interestAmount), updatedAt: createdAt });
+    } else if (approvedBy) {
+      transaction.create(team.collection("userSeasonBalances").doc(), {
+        userId, teamId, seasonId, outstandingBalance: 0, pendingBalance: 0, approvedBalance: 0,
+        pendingCredit: 0, interestBalance: interestAmount, updatedAt: createdAt,
+      });
     }
+    if (approvedBy) transaction.update(run, { chargesCreated: FieldValue.increment(1) });
     return true;
   });
 }

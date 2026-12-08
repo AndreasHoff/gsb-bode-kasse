@@ -1,3 +1,4 @@
+import type { ActivityFeedFields, AuditAction } from "../../functions/src/activity-contract";
 // Domain entity types for the GSB Bødekasse platform
 
 export type Role = "member" | "admin";
@@ -100,6 +101,8 @@ export interface Payment {
   initiatedAt?: string;
   approvedAt?: string;
   approvedBy?: string;
+  seasonId?: string; // Season whose balance was updated at registration
+  activityId?: string; // Audit record for the last payment transition
 }
 
 export interface InterestCharge {
@@ -132,11 +135,16 @@ export interface InterestRun {
   createdAt: string;
 }
 
+export interface ActivityFeedEntry extends ActivityFeedFields {
+  id: string;
+  createdAt: string;
+}
+
 export interface ActivityLog {
   id: string;
   teamId: string;
   actorId: string;
-  action: string;
+  action: AuditAction;
   entityType: string;
   entityId: string;
   metadata?: Record<string, unknown>;

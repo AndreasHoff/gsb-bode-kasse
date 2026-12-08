@@ -1,3 +1,4 @@
+import { getFunctions, httpsCallable } from "firebase/functions";
 import {
   getDocs,
   getDoc,
@@ -6,20 +7,14 @@ import {
   query,
   limit,
   where,
-  updateDoc,
 } from "firebase/firestore";
 import { db } from "../firebase";
 import {
   interestRunsCol,
   interestRunDoc,
-  interestChargesCol,
   activityLogCol,
-  paymentsCol,
-  finesCol,
-  userSeasonBalancesCol,
 } from "./refs";
-import { getOrCreateUserSeasonBalance } from "./balances";
-import type { InterestRun, InterestCharge, ActivityLog } from "../../types/domain";
+import type { InterestRun, ActivityLog } from "../../types/domain";
 
 /**
  * Gets the InterestRun for a specific team and month (YYYY-MM).
@@ -101,182 +96,9 @@ export async function exemptMemberFromInterestRun(
  *
  * Returns the number of charges created.
  */
-export async function approveInterestRun(
-  teamId: string,
-  runId: string,
-  run: InterestRun,
-  actorId: string,
-): Promise<number> {
-  // Copenhagen today date
-  const todayIso = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Copenhagen",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-  // Fetch all payments for this team once
-  const paymentsSnap = await getDocs(paymentsCol(teamId));
-  const allPayments = paymentsSnap.docs.map((d) => d.data());
-
-  const eligibleCandidates = run.candidateUserIds.filter(
-    (uid) => !run.excludedUserIds.includes(uid),
-  );
-
-  let chargesCreated = 0;
-  const batch = writeBatch(db);
-
-  for (const userId of eligibleCandidates) {
-    // Fetch fines for this user in the run month
-    const finesSnap = await getDocs(
-      query(
-        finesCol(teamId),
-        where("assignedTo", "array-contains", userId),
-        where("seasonId", "==", run.seasonId),
-      ),
-    );
-
-    // Filter: non-deleted, amount > 0, from run.month
-    const qualifyingFineIds: string[] = [];
-    for (const fineDoc of finesSnap.docs) {
-      const fine = fineDoc.data();
-      if (fine.deletedAt) continue;
-      if (fine.amount <= 0) continue;
-
-      // Check createdAt month in Copenhagen timezone
-      const fineCreatedAt = new Date(fine.createdAt);
-      const fineMonth = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Europe/Copenhagen",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      })
-        .format(fineCreatedAt)
-        .substring(0, 7);
-
-      if (fineMonth !== run.month) continue;
-
-      // Check if any payment for this fine has status pending/claimed/approved
-      const fineId = fineDoc.id;
-      const blockingPayment = allPayments.find((p) => {
-        const fineIds: string[] = p.fineIds ?? [];
-        const legacyFineId: string = p.fineId ?? "";
-        const coversThisFine = fineIds.includes(fineId) || legacyFineId === fineId;
-        if (!coversThisFine) return false;
-        const status: string = p.status ?? "";
-        return (
-          status === "pending" || status === "claimed" || status === "approved"
-        );
-      });
-
-      if (!blockingPayment) {
-        qualifyingFineIds.push(fineId);
-      }
-    }
-
-    if (qualifyingFineIds.length === 0) continue;
-
-    // Create InterestCharge with deterministic ID
-    const deterministicId = `${teamId}_${userId}_${run.month}_${todayIso}`;
-    const chargeRef = doc(interestChargesCol(teamId), deterministicId);
-
-    // Check if already exists (idempotent)
-    const existingSnap = await getDoc(chargeRef);
-    if (existingSnap.exists()) continue;
-
-    const charge: InterestCharge = {
-      id: deterministicId,
-      userId,
-      teamId,
-      seasonId: run.seasonId,
-      amount: 5,
-      chargedOn: todayIso,
-      month: run.month,
-      triggeringFineIds: qualifyingFineIds,
-      reason: "monthly_outstanding_fine_interest",
-      createdAt: new Date().toISOString(),
-    };
-    batch.set(chargeRef, charge);
-
-    // Write ActivityLog for charge
-    const logRef = doc(activityLogCol(teamId));
-    const logEntry: ActivityLog = {
-      id: logRef.id,
-      teamId,
-      actorId,
-      action: "interest.charged",
-      entityType: "interestCharge",
-      entityId: deterministicId,
-      metadata: {
-        userId,
-        amount: 5,
-        month: run.month,
-        chargedOn: todayIso,
-        triggeringFineIds: qualifyingFineIds,
-      },
-      createdAt: new Date().toISOString(),
-    };
-    batch.set(logRef, logEntry);
-
-    chargesCreated++;
-  }
-
-  // Update InterestRun to approved
-  const runRef = interestRunDoc(teamId, runId);
-  const updatedRun: InterestRun = {
-    ...run,
-    status: "approved",
-    chargesCreated,
-    approvedBy: actorId,
-    approvedAt: new Date().toISOString(),
-  };
-  batch.set(runRef, updatedRun);
-
-  // Write "interest.run.approved" ActivityLog
-  const runLogRef = doc(activityLogCol(teamId));
-  const runLogEntry: ActivityLog = {
-    id: runLogRef.id,
-    teamId,
-    actorId,
-    action: "interest.run.approved",
-    entityType: "interestRun",
-    entityId: runId,
-    metadata: { month: run.month, chargesCreated },
-    createdAt: new Date().toISOString(),
-  };
-  batch.set(runLogRef, runLogEntry);
-
-  await batch.commit();
-
-  // Update interestBalance for each charged user (after the main batch)
-  // We do this as separate updates since getOrCreateUserSeasonBalance needs to read first
-  if (chargesCreated > 0) {
-    for (const userId of eligibleCandidates) {
-      // Check if this user actually got a charge in this run
-      const deterministicId = `${teamId}_${userId}_${run.month}_${todayIso}`;
-      const chargeRef = doc(interestChargesCol(teamId), deterministicId);
-      const chargeSnap = await getDoc(chargeRef);
-      if (!chargeSnap.exists()) continue;
-
-      const balance = await getOrCreateUserSeasonBalance(userId, teamId, run.seasonId);
-      const balancesSnap = await getDocs(
-        query(
-          userSeasonBalancesCol(teamId),
-          where("userId", "==", userId),
-          where("seasonId", "==", run.seasonId),
-        ),
-      );
-      if (!balancesSnap.empty) {
-        const balanceDoc = balancesSnap.docs[0];
-        await updateDoc(balanceDoc.ref, {
-          interestBalance: (balance.interestBalance ?? 0) + 5,
-          updatedAt: new Date(),
-        });
-      }
-    }
-  }
-
-  return chargesCreated;
+export async function approveInterestRun(teamId: string, runId: string): Promise<number> {
+  const approve = httpsCallable<{ teamId: string; runId: string }, number>(getFunctions(), "approveTeamInterestRun");
+  return (await approve({ teamId, runId })).data;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { getFunctions, httpsCallable } from "firebase/functions";
 import {
   getDoc,
   getDocs,
@@ -8,8 +9,8 @@ import {
   where,
   deleteDoc,
 } from "firebase/firestore";
-import { db } from "../firebase";
-import { membersCol, memberDoc, activityLogCol, finesCol, teamsCol, userDoc, userSeasonBalancesCol, userSeasonBalanceDoc } from "./refs";
+import { auth, db } from "../firebase";
+import { membersCol, memberDoc, activityLogCol, finesCol, userDoc, userSeasonBalancesCol } from "./refs";
 import { membershipConverter } from "./converters";
 import { getUsers } from "./users";
 import type { Membership, ActivityLog, Fine, UserSeasonBalance } from "../../types/domain";
@@ -18,6 +19,13 @@ type MembershipWriteData = Pick<
   Membership,
   "userId" | "role" | "joinedAt" | "isActive"
 >;
+
+export async function joinDefaultTeam(): Promise<Membership | null> {
+  const join = httpsCallable<void, { teamId: string } | null>(getFunctions(), "joinDefaultActivityTeam");
+  const { data } = await join();
+  if (!data) return null;
+  return auth.currentUser ? getMembership(data.teamId, auth.currentUser.uid) : null;
+}
 
 export async function getMemberships(teamId: string): Promise<Membership[]> {
   const snap = await getDocs(membersCol(teamId));
@@ -102,6 +110,8 @@ export async function upsertMembership(
 export async function backfillTeamMembershipsForAllUsers(
   teamId: string,
 ): Promise<{ created: number; existing: number }> {
+  const actorId = auth.currentUser?.uid;
+  if (!actorId) throw new Error("Log ind for at tilføje medlemmer.");
   const [users, currentMemberships] = await Promise.all([
     getUsers(),
     getMemberships(teamId),
@@ -129,13 +139,13 @@ export async function backfillTeamMembershipsForAllUsers(
       isActive: true,
     };
 
-    batch.set(memberDoc(teamId, user.id), {
-      userId: membership.userId,
-      role: membership.role,
-      joinedAt: membership.joinedAt,
-      isActive: membership.isActive,
-    });
-    pendingWrites += 1;
+    batch.set(memberDoc(teamId, user.id), membership);
+    const audit = doc(activityLogCol(teamId));
+    batch.set(audit, {
+      id: audit.id, teamId, actorId, action: "member.added", entityType: "membership",
+      entityId: user.id, metadata: { userId: user.id }, createdAt: membership.joinedAt,
+    } satisfies ActivityLog);
+    pendingWrites += 2;
     created += 1;
 
     if (pendingWrites >= 450) {

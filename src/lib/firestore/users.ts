@@ -106,30 +106,29 @@ export async function resetUserFinancialTotals(): Promise<void> {
  * Wipes all issued fines and payment data for a team.
  * This is a destructive testing/admin action for wiping test data.
  * 
- * DELETES:
- * - All issued fines (fines assigned to members)
- * - All payment records
+ * Soft-deletes issued fines and keeps their activity history.
+ * Deletes associated payment records.
  * 
  * PRESERVES:
  * - Fine rule templates (fineRules collection)
  * - Member data
  * - Team metadata
  */
-export async function wipeFineDataForTeam(teamId: string): Promise<{ finesDeleted: number; paymentsDeleted: number }> {
+export async function wipeFineDataForTeam(teamId: string, actorId: string): Promise<{ finesDeleted: number; paymentsDeleted: number }> {
   if (!teamId) {
     throw new Error("Team ID is required");
   }
 
   // Import inside function to avoid circular dependencies
-  const { getFines } = await import("./fines");
+  const { bulkSoftDeleteFines, getFines } = await import("./fines");
   const { getPayments } = await import("./payments");
-  const { fineDoc, paymentDoc } = await import("./refs");
+  const { paymentDoc } = await import("./refs");
 
   console.log(`Starting fine data wipe for team ${teamId}...`);
 
   // Fetch all fines and payments for this team
   const [allFines, allPayments] = await Promise.all([
-    getFines(teamId, true), // include deleted
+    getFines(teamId),
     getPayments(teamId),
   ]);
 
@@ -140,22 +139,11 @@ export async function wipeFineDataForTeam(teamId: string): Promise<{ finesDelete
 
   // Delete in batches (Firestore has 500 op limit per batch)
   const MAX_OPS_PER_BATCH = 400;
-  let finesDeleted = 0;
   let paymentsDeleted = 0;
 
-  // Hard-delete all issued fines
-  for (let i = 0; i < allFines.length; i += MAX_OPS_PER_BATCH) {
-    const batch = writeBatch(db);
-    const finesToDelete = allFines.slice(i, i + MAX_OPS_PER_BATCH);
-
-    for (const fine of finesToDelete) {
-      const fRef = fineDoc(teamId, fine.id);
-      batch.delete(fRef);
-      finesDeleted++;
-    }
-
-    await batch.commit();
-  }
+  const { deletedIds, errors } = await bulkSoftDeleteFines(teamId, allFines.map((fine) => fine.id), actorId);
+  if (errors.length) throw new Error("Nogle bøder kunne ikke slettes. Prøv igen.");
+  const finesDeleted = deletedIds.length;
 
   // Hard-delete all payments
   for (let i = 0; i < allPayments.length; i += MAX_OPS_PER_BATCH) {

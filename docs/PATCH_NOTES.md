@@ -4,6 +4,14 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 
 ---
 
+## v1.9.0 — 8. december 2026
+
+- Medlemmer og administratorer kan se holdets bøder, bøderegler, betalingsstatus og rentegebyrer i Historik på tværs af sæsoner.
+- Filtrér Historik efter aktivitet eller medlem, og hent ældre aktiviteter.
+- Se, om en MobilePay-betaling er registreret, godkendt eller afvist, og hvem der har fået et rentegebyr.
+
+---
+
 ## v1.8.1 — 8. december 2026
 
 - Holdoversigten bruger færre opslag og viser senest hentede data, når du går tilbage fra en medlemsprofil.

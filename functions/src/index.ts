@@ -1,3 +1,4 @@
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { defineSecret } from "firebase-functions/params";
@@ -5,7 +6,34 @@ import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { chargeMemberInterest, getInterestPeriod } from "./daily-interest";
 
+import { approveInterest } from "./approve-interest";
+import { registerPayment } from "./register-payment";
+import { joinDefaultTeam } from "./activity-membership";
+import { publishActivity } from "./activity-feed";
+
 initializeApp();
+
+export const publishTeamActivity = onDocumentCreated({
+  document: "teams/{teamId}/activityLog/{logId}",
+  retry: true,
+}, async (event) => {
+  if (event.data) await publishActivity(getFirestore(), event.params.teamId, event.data);
+});
+
+export const joinDefaultActivityTeam = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Log ind for at blive medlem.");
+  return joinDefaultTeam(getFirestore(), request.auth.uid);
+});
+
+export const registerTeamPayment = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Log ind for at registrere betaling.");
+  return registerPayment(getFirestore(), request.auth.uid, request.data);
+});
+
+export const approveTeamInterestRun = onCall({ timeoutSeconds: 300 }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Log ind for at godkende rentekørslen.");
+  return approveInterest(getFirestore(), request.auth.uid, request.data);
+});
 
 const GITHUB_PAT = defineSecret("GITHUB_PAT");
 const GITHUB_REPO = defineSecret("GITHUB_REPO");

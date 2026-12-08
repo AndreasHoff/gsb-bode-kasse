@@ -1,64 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCombinedPayment } from "./payments";
-import type { Payment } from "../../types/domain";
 
-const mocks = vi.hoisted(() => ({
-  getDocs: vi.fn(), getFine: vi.fn(), getCharge: vi.fn(), getSeason: vi.fn(), updateBalance: vi.fn(),
-  set: vi.fn(), commit: vi.fn(),
+const mocks = vi.hoisted(() => ({ callable: vi.fn(), register: vi.fn(), getDoc: vi.fn() }));
+vi.mock("firebase/functions", () => ({
+  getFunctions: () => ({}),
+  httpsCallable: mocks.callable,
 }));
-vi.mock("firebase/firestore", () => ({
-  getDocs: mocks.getDocs,
-  doc: (collection: string) => ({ id: collection }),
-  query: (collection: string, filter: unknown) => ({ collection, filter }),
-  where: (...filter: unknown[]) => filter,
-  writeBatch: () => ({ set: mocks.set, commit: mocks.commit }),
-}));
+vi.mock("firebase/firestore", () => ({ getDoc: mocks.getDoc }));
 vi.mock("../firebase", () => ({ db: {} }));
-vi.mock("./refs", () => ({ paymentsCol: () => "payments", activityLogCol: () => "activity" }));
-vi.mock("./fines", () => ({ getFine: mocks.getFine }));
-vi.mock("./interest-charges", () => ({ getInterestCharge: mocks.getCharge }));
-vi.mock("./seasons", () => ({ getActiveSeason: mocks.getSeason }));
-vi.mock("./balances", () => ({ updateUserSeasonBalance: mocks.updateBalance }));
+vi.mock("./refs", () => ({ paymentDoc: () => "payment-reference" }));
+vi.mock("./fines", () => ({ getFine: vi.fn() }));
+vi.mock("./interest-charges", () => ({ getInterestCharge: vi.fn() }));
+vi.mock("./balances", () => ({ updateUserSeasonBalance: vi.fn() }));
 
-const approve: Payment = { id: "paid", userId: "member-1", interestChargeIds: ["charge-1"], amount: 5, status: "approved" };
-
-function snapshot(...payments: Payment[]) {
-  return { docs: payments.map((payment) => ({ data: () => payment })) };
-}
-
-describe("combined payment validation", () => {
+describe("combined payment registration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getDocs.mockResolvedValue(snapshot());
-    mocks.getSeason.mockResolvedValue({ id: "season-1" });
-    mocks.getFine.mockResolvedValue({ assignedTo: ["member-1"], amount: 50, seasonId: "season-1" });
-    mocks.getCharge.mockResolvedValue({ userId: "member-1", amount: 5 });
+    mocks.callable.mockReturnValue(mocks.register);
+    mocks.register.mockResolvedValue({ data: { id: "payment-1" } });
+    mocks.getDoc.mockResolvedValue({ exists: () => true, data: () => ({ id: "payment-1", status: "pending" }) });
   });
 
-  it("queries only payment records for selected fines and interest charges", async () => {
-    await expect(createCombinedPayment("team-1", ["fine-1"], "member-1", 55, "member-1", ["charge-1"]))
-      .resolves.toMatchObject({ amount: 55, status: "pending" });
-    expect(mocks.getDocs.mock.calls.map(([query]) => query.filter)).toEqual([
-      ["fineIds", "array-contains-any", ["fine-1"]], ["fineId", "in", ["fine-1"]],
-      ["interestChargeIds", "array-contains-any", ["charge-1"]],
-    ]);
-    expect(mocks.commit).toHaveBeenCalledTimes(1);
+  it("sends the existing attempt ID and selected items to the trusted writer", async () => {
+    await expect(createCombinedPayment("team-1", ["fine-1"], "member-1", 55, "member-1", ["charge-1"], "stable-attempt-id"))
+      .resolves.toMatchObject({ status: "pending" });
+    expect(mocks.callable).toHaveBeenCalledWith({}, "registerTeamPayment");
+    expect(mocks.register).toHaveBeenCalledWith({
+      teamId: "team-1", fineIds: ["fine-1"], interestChargeIds: ["charge-1"], amount: 55, attemptId: "stable-attempt-id",
+    });
   });
 
-  it.each(["approved", "claimed"] as const)("rejects interest already covered by a %s payment", async (status) => {
-    mocks.getDocs.mockResolvedValue(snapshot({ ...approve, status }));
-    await expect(createCombinedPayment("team-1", [], "member-1", 5, "member-1", ["charge-1"]))
-      .rejects.toThrow(/allerede/);
-    expect(mocks.commit).not.toHaveBeenCalled();
-  });
-
-  it("rejects deleted charges and duplicate selections before querying payment coverage", async () => {
-    mocks.getCharge.mockResolvedValue({ userId: "member-1", amount: 5, deletedAt: "2026-12-07" });
-    await expect(createCombinedPayment("team-1", [], "member-1", 5, "member-1", ["charge-1"]))
-      .rejects.toThrow(/findes ikke længere/);
-    await expect(createCombinedPayment("team-1", [], "member-1", 10, "member-1", ["charge-1", "charge-1"]))
-      .rejects.toThrow(/én gang/);
-    expect(mocks.getDocs).not.toHaveBeenCalled();
-    expect(mocks.commit).not.toHaveBeenCalled();
+  it("returns validation failures from the server", async () => {
+    mocks.register.mockRejectedValue(new Error("Rentegebyret er allerede betalt"));
+    await expect(createCombinedPayment("team-1", [], "member-1", 5, "member-1", ["charge-1"], "stable-attempt-id"))
+      .rejects.toThrow(/allerede betalt/);
+    expect(mocks.getDoc).not.toHaveBeenCalled();
   });
 });

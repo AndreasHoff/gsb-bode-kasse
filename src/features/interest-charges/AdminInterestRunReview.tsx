@@ -175,7 +175,7 @@ export default function AdminInterestRunReview({
     setIsApproving(true);
     setActionError(null);
     try {
-      const count = await approveInterestRun(teamId, run.id, run, userId);
+      const count = await approveInterestRun(teamId, run.id);
       alert(`✅ ${count} rentegebyr oprettet.`);
       onComplete();
     } catch (err) {

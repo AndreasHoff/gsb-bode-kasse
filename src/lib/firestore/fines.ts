@@ -100,6 +100,7 @@ export async function assignFineWithPayment(
   data: Omit<Fine, "id" | "createdAt" | "deletedAt">,
   actorId: string,
   onProgress?: (completed: number, total: number) => void,
+  operationId?: string,
 ): Promise<{ fines: Fine[]; payments: Payment[] }> {
   const activeSeason = await getActiveSeason(data.teamId);
   if (!activeSeason || activeSeason.id !== data.seasonId) {
@@ -131,8 +132,22 @@ export async function assignFineWithPayment(
     
     // Use accumulator to avoid stale reads when updating multiple users' balances
     const seasonDeltaAccumulator: SeasonDeltaAccumulator = {};
+    let staged = false;
 
-    for (const targetUserId of batchUserIds) {
+    for (const [offset, targetUserId] of batchUserIds.entries()) {
+      // The position preserves intentional repeated fines for one recipient.
+      const id = operationId ? `assignment-${operationId}-${i + offset}` : undefined;
+      const fineRef = id ? fineDoc(data.teamId, id) : doc(finesCol(data.teamId));
+      const paymentRef = id ? doc(paymentsCol(data.teamId), id) : doc(paymentsCol(data.teamId));
+      if (id) {
+        const previous = await getDoc(fineRef);
+        if (previous.exists()) {
+          fines.push(previous.data());
+          const payment = await getDoc(paymentRef);
+          if (payment.exists()) payments.push(payment.data());
+          continue;
+        }
+      }
       const createdAt = new Date().toISOString();
 
       // Fetch balance once per user per batch to avoid stale reads when the same
@@ -156,7 +171,6 @@ export async function assignFineWithPayment(
       );
 
       // Create fine with potentially reduced amount
-      const fineRef = doc(finesCol(data.teamId));
       const fine: Fine = {
         id: fineRef.id,
         ...data,
@@ -165,10 +179,10 @@ export async function assignFineWithPayment(
         createdAt,
       };
       batch.set(fineRef, fine);
+      staged = true;
       fines.push(fine);
 
       // Create payment with potentially reduced amount
-      const paymentRef = doc(paymentsCol(data.teamId));
       const payment: Payment = {
         id: paymentRef.id,
         fineIds: [fine.id],
@@ -198,7 +212,7 @@ export async function assignFineWithPayment(
       batch.set(paymentLogRef, paymentLogEntry);
 
       // Log fine assignment
-      const logRef = doc(activityLogCol(data.teamId));
+      const logRef = id ? doc(activityLogCol(data.teamId), id) : doc(activityLogCol(data.teamId));
       const logEntry: ActivityLog = {
         id: logRef.id,
         teamId: data.teamId,
@@ -306,9 +320,10 @@ export async function assignFineWithPayment(
     }
 
     // Apply accumulated season deltas in a single atomic operation
-    await applySeasonDeltas(data.teamId, data.seasonId, seasonDeltaAccumulator, batch);
-
-    await batch.commit();
+    if (staged) {
+      await applySeasonDeltas(data.teamId, data.seasonId, seasonDeltaAccumulator, batch);
+      await batch.commit();
+    }
     
     allFines.push(...fines);
     allPayments.push(...payments);
@@ -357,7 +372,7 @@ export async function softDeleteFine(
     action: "fine.deleted",
     entityType: "fine",
     entityId: fineId,
-    metadata: { title: existing.title, amount: existing.amount },
+    metadata: { title: existing.title, amount: existing.amount, assignedTo: existing.assignedTo },
     createdAt: new Date().toISOString(),
   };
   batch.set(logRef, logEntry);
@@ -433,7 +448,7 @@ export async function restoreFine(
     action: "fine.restored",
     entityType: "fine",
     entityId: fineId,
-    metadata: { title: existing.title, amount: existing.amount },
+    metadata: { title: existing.title, amount: existing.amount, assignedTo: existing.assignedTo },
     createdAt: new Date().toISOString(),
   };
   batch.set(logRef, logEntry);
@@ -630,7 +645,7 @@ export async function bulkSoftDeleteFines(
         action: "fine.deleted",
         entityType: "fine",
         entityId: fineId,
-        metadata: { title: existing.title, amount: existing.amount },
+        metadata: { title: existing.title, amount: existing.amount, assignedTo: existing.assignedTo },
         createdAt,
       };
       batch.set(logRef, logEntry);
@@ -715,7 +730,7 @@ export async function bulkRestoreFines(
         action: "fine.restored",
         entityType: "fine",
         entityId: fineId,
-        metadata: { title: existing.title, amount: existing.amount },
+        metadata: { title: existing.title, amount: existing.amount, assignedTo: existing.assignedTo },
         createdAt,
       };
       batch.set(logRef, logEntry);

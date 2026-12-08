@@ -146,12 +146,13 @@ describe("UserProfile payment flow", () => {
         50,
         "user-1",
         [],
+        expect.stringMatching(/^[a-f0-9]{32}$/),
       );
     });
 
     expect(
       await screen.findByText(
-        "Betaling modtaget! En admin godkender hurtigst muligt. 🎉",
+        "Betaling registreret og afventer godkendelse.",
       ),
     ).toBeInTheDocument();
   });
@@ -175,6 +176,7 @@ describe("UserProfile payment flow", () => {
         75,
         "user-1",
         [],
+        expect.stringMatching(/^[a-f0-9]{32}$/),
       );
     });
   });

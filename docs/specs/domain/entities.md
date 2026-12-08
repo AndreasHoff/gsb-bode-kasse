@@ -389,3 +389,8 @@ The role field determines all permissions within a team. A user's role is specif
 | Manage members            |        | ✓     |
 | Manage seasons            |        | ✓     |
 | View activity log         |        | ✓     |
+
+
+## ActivityFeedEntry
+
+Team-visible activity lives under `teams/{teamId}/activityFeed`. Each entry has a typed action, creation timestamp, actor display name, and the affected members needed for filtering. Event-specific values include a title, an amount or a charge date. Clients can read the feed only with active membership. A trusted function creates these entries from the immutable activity journal. See [F035](../features/F035-team-activity-feed.md).

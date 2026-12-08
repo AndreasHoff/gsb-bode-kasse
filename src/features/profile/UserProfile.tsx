@@ -15,6 +15,11 @@ import type { Fine, InterestCharge, Payment } from "../../types/domain";
 // import InstallAppOption from "../pwa-install/InstallAppOption";
 import "./profile.css";
 
+function makePaymentAttemptId() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 interface UserProfileProps {
   userId: string;
   teamId: string;
@@ -61,6 +66,7 @@ export default function UserProfile({
   const [selectedInterestChargeIds, setSelectedInterestChargeIds] = useState<string[]>([]);
   const [claimedFineIds, setClaimedFineIds] = useState<Set<string>>(new Set());
   const [claimedInterestChargeIds, setClaimedInterestChargeIds] = useState<Set<string>>(new Set());
+  const registeringPayment = useRef(false);
   const [isRegisteringPayment, setIsRegisteringPayment] = useState(false);
   const [pendingPayment, setPendingPayment] = useState<Payment | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<{
@@ -282,12 +288,12 @@ export default function UserProfile({
   }
 
   const settlePaymentDraft = useCallback(async (): Promise<void> => {
-    if (isRegisteringPayment) return;
+    if (registeringPayment.current) return;
 
     const rawDraft = window.sessionStorage.getItem(paymentDraftStorageKey);
     if (!rawDraft) return;
 
-    type PaymentDraft = { fineIds: string[]; interestChargeIds: string[]; amount: number };
+    type PaymentDraft = { fineIds: string[]; interestChargeIds: string[]; amount: number; attemptId?: string };
     let parsed: PaymentDraft | null = null;
     try {
       parsed = JSON.parse(rawDraft) as PaymentDraft;
@@ -301,9 +307,11 @@ export default function UserProfile({
       return;
     }
 
+    registeringPayment.current = true;
     setIsRegisteringPayment(true);
     setPaymentFeedback(null);
-    window.sessionStorage.removeItem(paymentDraftStorageKey);
+    const attemptId = parsed.attemptId ?? makePaymentAttemptId();
+    window.sessionStorage.setItem(paymentDraftStorageKey, JSON.stringify({ ...parsed, attemptId }));
 
     try {
       await createCombinedPayment(
@@ -313,20 +321,23 @@ export default function UserProfile({
         parsed.amount,
         userId,
         parsed.interestChargeIds,
+        attemptId,
       );
+      window.sessionStorage.removeItem(paymentDraftStorageKey);
       setPaymentFeedback({
         type: "success",
         message:
-          "Betaling modtaget! En admin godkender hurtigst muligt. 🎉",
+          "Betaling registreret og afventer godkendelse.",
       });
       onPaymentRegistered?.();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Ukendt fejl";
       if (message.includes("allerede i gang")) {
+        window.sessionStorage.removeItem(paymentDraftStorageKey);
         setPaymentFeedback({
           type: "success",
           message:
-            "Betaling registreret og afventer godkendelse. 🎉",
+            "Betaling registreret og afventer godkendelse.",
         });
         onPaymentRegistered?.();
       } else {
@@ -336,9 +347,10 @@ export default function UserProfile({
         });
       }
     } finally {
+      registeringPayment.current = false;
       setIsRegisteringPayment(false);
     }
-  }, [isRegisteringPayment, onPaymentRegistered, paymentDraftStorageKey, teamId, userId]);
+  }, [onPaymentRegistered, paymentDraftStorageKey, teamId, userId]);
 
   // Auto-dismiss payment feedback toast after 6 seconds
   useEffect(() => {
@@ -382,7 +394,7 @@ export default function UserProfile({
     setPaymentFeedback(null);
     window.sessionStorage.setItem(
       paymentDraftStorageKey,
-      JSON.stringify({ fineIds, interestChargeIds, amount }),
+      JSON.stringify({ fineIds, interestChargeIds, amount, attemptId: makePaymentAttemptId() }),
     );
 
     // Navigate the current tab to MobilePay so that iOS does not leave the

@@ -109,6 +109,7 @@ docs/
 | F032 | Payment Claim Verification | Spec complete |
 | F033 | Verified Interest Charges | Spec complete |
 | F034 | Firestore Read Efficiency | [Proposed](docs/specs/features/F034-firestore-read-efficiency.md) |
+| F035 | [Shared Team Activity Feed](docs/specs/features/F035-team-activity-feed.md) | In progress |
 
 ---
 

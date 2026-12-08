@@ -63,7 +63,7 @@ export default function ImportFineRules({ teamId, actorId }: Props) {
     setResetResult(null);
 
     try {
-      const result = await wipeFineDataForTeam(teamId);
+      const result = await wipeFineDataForTeam(teamId, actorId);
       setResetResult(`✅ Slettet ${result.finesDeleted} bøder og ${result.paymentsDeleted} betalinger`);
     } catch (err) {
       setResetError(
