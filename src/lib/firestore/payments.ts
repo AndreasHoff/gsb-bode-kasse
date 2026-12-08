@@ -6,7 +6,7 @@ import { getFine } from "./fines";
 import { getInterestCharge } from "./interest-charges";
 import { getActiveSeason } from "./seasons";
 import { updateUserSeasonBalance } from "./balances";
-import { getReconcilablePayments } from "../payment-status";
+import { getPaymentStatuses, getReconcilablePayments } from "../payment-status";
 
 /**
  * Helper to get fine IDs from a payment, handling backward compatibility.
@@ -193,53 +193,62 @@ export async function createCombinedPayment(
     throw new Error("Kan ikke oprette betaling uden bøder eller rentegebyr");
   }
 
-  // 1. Validate active season exists (cheapest: 1 cached read, fails fast on bad setup)
-  const activeSeason = await getActiveSeason(teamId);
-  if (!activeSeason) {
-    throw new Error("Ingen aktiv sæson");
+  const selectedFines = new Set(fineIds);
+  const selectedCharges = new Set(interestChargeIds);
+  if (selectedFines.size !== fineIds.length || selectedCharges.size !== interestChargeIds.length) {
+    throw new Error("Du kan kun vælge den samme bøde eller det samme rentegebyr én gang");
   }
 
-  // 2. Fetch all fines and validate they exist and aren't deleted (N reads, filters garbage early)
-  const fines = await Promise.all(fineIds.map(fid => getFine(teamId, fid)));
-  
-  if (fines.some(f => !f || f.deletedAt)) {
-    throw new Error("En eller flere bøder findes ikke længere");
+  const [activeSeason, fines, charges] = await Promise.all([
+    getActiveSeason(teamId),
+    Promise.all(fineIds.map((id) => getFine(teamId, id))),
+    Promise.all(interestChargeIds.map((id) => getInterestCharge(teamId, id))),
+  ]);
+  if (!activeSeason) throw new Error("Ingen aktiv sæson");
+  if (fines.some((fine) => !fine || fine.deletedAt) || charges.some((charge) => !charge || charge.deletedAt)) {
+    throw new Error("En eller flere bøder eller rentegebyrer findes ikke længere");
   }
-
-  // 3. Verify fine ownership (no I/O, fails fast if existence check failed)
-  const nonOwnedFines = fines.filter(f => f && !f.assignedTo.includes(userId));
-  if (nonOwnedFines.length > 0) {
-    throw new Error("Du kan kun betale dine egne bøder");
+  if (fines.some((fine) => !fine?.assignedTo.includes(userId)) || charges.some((charge) => charge?.userId !== userId)) {
+    throw new Error("Du kan kun betale dine egne bøder og rentegebyrer");
   }
-
-  // 4. Verify all fines belong to active season (no I/O, uses already-fetched data)
-  const wrongSeasonFines = fines.filter(f => f && f.seasonId !== activeSeason.id);
-  if (wrongSeasonFines.length > 0) {
+  if (fines.some((fine) => fine?.seasonId !== activeSeason.id)) {
     throw new Error("Alle bøder skal tilhøre den aktive sæson");
   }
 
-  // 5. Validate amount matches sum of fines + interest charges (pure computation, no I/O)
-  const actualFineTotal = fines.reduce((sum, f) => sum + (f?.amount ?? 0), 0);
-  // Interest charges are always 5 DKK each
-  const actualInterestTotal = interestChargeIds.length * 5;
-  const actualTotal = actualFineTotal + actualInterestTotal;
-  
+  const actualTotal = [...fines, ...charges].reduce((sum, item) => sum + (item?.amount ?? 0), 0);
   if (actualTotal !== totalAmount) {
     throw new Error("Beløbet matcher ikke bødernes og rentegebyrenes samlede værdi");
   }
 
-  // 6. Check for duplicate pending payments (most expensive: full table scan, done last)
-  const allPending = await getPendingPayments(teamId);
-  const existingFineIds = new Set<string>();
-  for (const p of allPending) {
-    const pFineIds = getFineIdsFromPayment(p);
-    for (const fid of pFineIds) {
-      existingFineIds.add(fid);
+  const payments = paymentsCol(teamId);
+  const queries = [];
+  for (let offset = 0; offset < fineIds.length; offset += 30) {
+    const ids = fineIds.slice(offset, offset + 30);
+    queries.push(query(payments, where("fineIds", "array-contains-any", ids)));
+    queries.push(query(payments, where("fineId", "in", ids)));
+  }
+  for (let offset = 0; offset < interestChargeIds.length; offset += 30) {
+    const ids = interestChargeIds.slice(offset, offset + 30);
+    queries.push(query(payments, where("interestChargeIds", "array-contains-any", ids)));
+  }
+  const matches = await Promise.all(queries.map((paymentQuery) => getDocs(paymentQuery)));
+  const matchingPayments = new Map<string, Payment>();
+  for (const snapshot of matches) {
+    for (const entry of snapshot.docs) {
+      const payment = entry.data();
+      if (payment.userId === userId) matchingPayments.set(payment.id, payment);
     }
   }
-  const duplicates = fineIds.filter(fid => existingFineIds.has(fid));
-  if (duplicates.length > 0) {
-    throw new Error("En betaling for disse bøder er allerede i gang");
+  const status = getPaymentStatuses([...matchingPayments.values()]);
+  const selectionStatuses = [
+    ...fineIds.map((id) => status.fines.get(id)),
+    ...interestChargeIds.map((id) => status.interestCharges.get(id)),
+  ];
+  if (selectionStatuses.includes("approved")) {
+    throw new Error("En eller flere af de valgte bøder eller rentegebyrer er allerede betalt");
+  }
+  if (selectionStatuses.some((state) => state === "pending" || state === "claimed")) {
+    throw new Error("En betaling for disse bøder eller rentegebyrer er allerede i gang");
   }
 
   const batch = writeBatch(db);

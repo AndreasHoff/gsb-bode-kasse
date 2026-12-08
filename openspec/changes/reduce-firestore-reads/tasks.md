@@ -18,8 +18,12 @@
 
 ## 3. Current obligations and scheduler
 
+- [x] 3.0 Scope combined payment validation to the selected fine and interest records. Check current payment coverage for the member and reject missing, removed, duplicated, or already covered items.
+
 - [ ] 3.1 Add indexed queries for open payment items and paginated history. Verify matching eligibility across seasons, pending and claimed flows, and stale-selection rejection for individual and combined payments.
-- [ ] 3.2 Use scoped obligations in the scheduled interest job and verify effective payment state at write time. Test Copenhagen month boundaries, exclusions, payment coverage, and overlapping runs. Verify zero full team payment-history queries in the job fixture.
+- [x] 3.2a Query the approved season and month in the scheduler. Read linked payments in the charging transaction, including legacy references. Test Copenhagen boundaries, exclusions, existing charges, and zero team-wide payment scans in the job fixture.
+- [x] 3.2b Verify concurrent and retried runs against the Firestore emulator, including one charge, one activity entry, and one balance increment.
+- [ ] 3.2 Verify the new composite index is built in the deployment database before deploying the scheduler.
 
 ## 4. Release and verification
 

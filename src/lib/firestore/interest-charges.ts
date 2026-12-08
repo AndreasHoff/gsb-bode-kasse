@@ -1,6 +1,6 @@
-import { onSnapshot, getDocs, doc, writeBatch, query, where, getDoc } from "firebase/firestore";
+import { onSnapshot, getDocs, doc, writeBatch, query, where, getDoc, runTransaction, Timestamp } from "firebase/firestore";
 import { db } from "../firebase";
-import { interestChargesCol, activityLogCol } from "./refs";
+import { interestChargesCol, interestChargeDoc, activityLogCol } from "./refs";
 import type { InterestCharge, ActivityLog } from "../../types/domain";
 
 /**
@@ -110,37 +110,36 @@ export async function softDeleteInterestCharge(
   chargeId: string,
   actorId: string,
 ): Promise<void> {
-  const cRef = doc(interestChargesCol(teamId), chargeId);
-  const snap = await getDoc(cRef);
+  const chargeRef = interestChargeDoc(teamId, chargeId);
+  const logRef = doc(activityLogCol(teamId));
 
-  if (!snap.exists()) {
-    throw new Error(`Interest charge ${chargeId} not found in team ${teamId}`);
-  }
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(chargeRef);
+    if (!snapshot.exists()) {
+      throw new Error(`Interest charge ${chargeId} not found in team ${teamId}`);
+    }
 
-  const existing = snap.data() as InterestCharge;
+    const charge = snapshot.data();
+    if (charge.deletedAt) return;
 
-  const batch = writeBatch(db);
+    const deletedAt = Timestamp.now();
+    // Older scheduled charges lack a month. Update only the deletion timestamp.
+    transaction.update(chargeRef, { deletedAt });
 
-  const deleted: InterestCharge = { ...existing, deletedAt: new Date().toISOString() };
-  batch.set(cRef, deleted);
-
-  const logColRef = activityLogCol(teamId);
-  const logRef = doc(logColRef);
-  const logEntry: ActivityLog = {
-    id: logRef.id,
-    teamId,
-    actorId,
-    action: "interest.deleted",
-    entityType: "interestCharge",
-    entityId: chargeId,
-    metadata: {
-      userId: existing.userId,
-      amount: existing.amount,
-      month: existing.month,
-    },
-    createdAt: new Date().toISOString(),
-  };
-  batch.set(logRef, logEntry);
-
-  await batch.commit();
+    const logEntry: ActivityLog = {
+      id: logRef.id,
+      teamId,
+      actorId,
+      action: "interest.deleted",
+      entityType: "interestCharge",
+      entityId: chargeId,
+      metadata: {
+        userId: charge.userId,
+        amount: charge.amount,
+        ...(typeof charge.month === "string" && { month: charge.month }),
+      },
+      createdAt: deletedAt.toDate().toISOString(),
+    };
+    transaction.set(logRef, logEntry);
+  });
 }

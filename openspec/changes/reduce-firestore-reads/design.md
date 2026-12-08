@@ -29,6 +29,8 @@ The instrumented browser trace returned roughly 590 documents for one Hold load,
 
 - Serve payment selection from queryable open items per member, including payable and actionable disputed items as required by the existing behavior. Keep the status of items in pending or claimed payments available for display. Load settled history via paginated queries when requested. Validate the selected items and amounts against fresh authoritative state on the write path before initiating a payment.
 - Query the scheduler's previous Copenhagen calendar month and eligible members for the approved run. Use open obligations and their current effective payment state, or an equivalently scoped indexed query. Pending, claimed, and approved payments must continue to block qualifying fines. Recheck eligibility inside the charging transaction and preserve a unique daily charge key, including for deleted charges. Verify Copenhagen date boundaries and compatibility with legacy records before rollout.
+- The scheduler implementation queries `fines` by member, season, and `createdAt` in the previous Copenhagen month. Build the new `fines` composite index before deploying the function. The current and legacy payment link queries use the selected fine IDs. Charge, activity, and any existing legacy balance increment are in one transaction.
+- The combined payment writer now checks only selected items and linked payments, including older payment links. Its reads and write batch remain separate. Fully atomic stale-selection validation still needs an authoritative writer before the final cutover.
 
 ## Risks / Trade-offs
 
