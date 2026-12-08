@@ -5,10 +5,6 @@ import {
   approveClaimedPayment,
   denyPayment,
 } from "../../lib/firestore/payments";
-import {
-  createApprovedNotification,
-  createDeniedNotification,
-} from "../../lib/firestore/notifications";
 import { getUserProfile } from "../../lib/firestore/users";
 import { getFine } from "../../lib/firestore/fines";
 import { formatAmount, formatRelativeTime } from "../../lib/utils";
@@ -114,8 +110,6 @@ export default function AdminApproval({ teamId, actorId, userRole }: Props) {
     setError(null);
     try {
       await approveClaimedPayment(teamId, payment.id, actorId);
-      // Send notification to member
-      await createApprovedNotification(teamId, payment.userId, payment.id);
       setItems((s) => s.filter((it) => it.payment.id !== payment.id));
     } catch (err) {
       console.error("[admin-approval] approve failed", err);
@@ -130,8 +124,6 @@ export default function AdminApproval({ teamId, actorId, userRole }: Props) {
     setError(null);
     try {
       await denyPayment(teamId, payment.id, actorId);
-      // Send notification to member
-      await createDeniedNotification(teamId, payment.userId, payment.id);
       setItems((s) => s.filter((it) => it.payment.id !== payment.id));
     } catch (err) {
       console.error("[admin-approval] deny failed", err);

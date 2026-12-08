@@ -40,6 +40,11 @@ service cloud.firestore {
         ));
     }
 
+    function reviewHasNotification(teamId, userId, paymentId, reviewId) {
+      let path = /databases/$(database)/documents/teams/$(teamId)/users/$(userId)/notifications/$(reviewId);
+      return !exists(path) && getAfter(path).data.paymentId == paymentId;
+    }
+
     function paymentWriteHasEvent(teamId, paymentId, before) {
       let payment = request.resource.data;
       let path = activityPath(teamId, payment.activityId);
@@ -48,7 +53,9 @@ service cloud.firestore {
         && activity.actorId == request.auth.uid && activity.teamId == teamId
         && activity.entityId == paymentId && activity.entityType == "payment"
         && activity.metadata.userId == payment.userId && activity.metadata.amount == payment.amount
-        && validTransition(teamId, before, payment.status, activity.action);
+        && validTransition(teamId, before, payment.status, activity.action)
+        && (before != "claimed" || !(activity.action in ["payment.approved", "payment.denied"])
+          || reviewHasNotification(teamId, payment.userId, paymentId, payment.activityId));
     }
 
     function paymentEventFollowsWrite(teamId, logId, event) {
@@ -57,6 +64,41 @@ service cloud.firestore {
       return payment.activityId == logId
         && event.metadata.userId == payment.userId && event.metadata.amount == payment.amount
         && validTransition(teamId, exists(path) ? get(path).data.status : "", payment.status, event.action);
+    }
+
+    function proposalEditOrWithdrawal(teamId, logId, event) {
+      let path = /databases/$(database)/documents/teams/$(teamId)/fineRuleProposals/$(event.entityId);
+      let before = get(path).data;
+      return event.entityType == "fine_rule_proposal"
+        && before.proposedBy == request.auth.uid && before.status == "pending"
+        && (event.action == "rule.proposal_withdrawn"
+          ? logId == "proposal-withdrawn-" + event.entityId && !existsAfter(path)
+            && event.metadata.title == before.title && event.metadata.amount == before.amount
+          : getAfter(path).data.editActivityId == logId
+            && getAfter(path).data.diff(before).affectedKeys().hasAny(["title", "amount", "description", "emoji"])
+            && event.metadata.title == getAfter(path).data.title && event.metadata.amount == getAfter(path).data.amount);
+    }
+
+    function proposalHasEvent(teamId, proposalId, logId, action) {
+      let path = activityPath(teamId, logId);
+      let event = getAfter(path).data;
+      return !exists(path) && event.teamId == teamId && event.actorId == request.auth.uid
+        && event.entityId == proposalId && event.action == action;
+    }
+
+    function notificationFollowsReview(teamId, userId, notificationId) {
+      let notification = request.resource.data;
+      let path = activityPath(teamId, notificationId);
+      let review = getAfter(path).data;
+      return !exists(path) && notification.id == notificationId
+        && notification.userId == userId && notification.teamId == teamId
+        && notification.type in ["payment.approved", "payment.denied"]
+        && notification.read == false && notification.createdAt is string
+        && review.teamId == teamId && review.actorId == request.auth.uid
+        && review.entityType == "payment" && review.action == notification.type
+        && review.entityId == notification.paymentId && review.metadata.userId == userId
+        && notification.message is string && notification.message.size() <= 120
+        && notification.keys().hasOnly(["id", "teamId", "userId", "type", "paymentId", "message", "read", "createdAt"]);
     }
 
     function memberAudit(teamId, data) {
@@ -114,9 +156,21 @@ service cloud.firestore {
           && request.resource.data.teamId == teamId
           && request.resource.data.actorId == request.auth.uid
           && request.resource.data.entityId is string
-          && (admin(teamId) || memberAudit(teamId, request.resource.data))
+          && (request.resource.data.action in ["rule.proposal_updated", "rule.proposal_withdrawn"]
+            ? proposalEditOrWithdrawal(teamId, logId, request.resource.data)
+            : admin(teamId) || memberAudit(teamId, request.resource.data))
           && (!request.resource.data.action.matches("payment\\.(initiated|claimed|approved|denied|disputed|refunded|reconciled)")
             || paymentEventFollowsWrite(teamId, logId, request.resource.data));
+      }
+
+      match /users/{userId}/notifications/{notificationId} {
+        allow read: if activeMember(teamId) && request.auth.uid == userId;
+        allow create: if admin(teamId) && notificationFollowsReview(teamId, userId, notificationId);
+        allow update: if activeMember(teamId) && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read", "deletedAt"])
+          && (request.resource.data.read == true || request.resource.data.read == resource.data.read)
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["deletedAt"])
+            || request.resource.data.deletedAt is string);
       }
 
       match /fineRules/{ruleId} {
@@ -182,10 +236,12 @@ service cloud.firestore {
         allow read: if activeMember(teamId);
         allow create: if activeMember(teamId) && request.resource.data.proposedBy == request.auth.uid;
         allow update: if admin(teamId) || (activeMember(teamId)
-          && resource.data.proposedBy == request.auth.uid
-          && request.resource.data.proposedBy == request.auth.uid
-          && request.resource.data.status == resource.data.status);
-        allow delete: if admin(teamId) || (activeMember(teamId) && resource.data.proposedBy == request.auth.uid);
+          && resource.data.proposedBy == request.auth.uid && resource.data.status == "pending"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["title", "amount", "description", "emoji", "editActivityId"])
+          && proposalHasEvent(teamId, proposalId, request.resource.data.editActivityId, "rule.proposal_updated"));
+        allow delete: if admin(teamId) || (activeMember(teamId) && resource.data.proposedBy == request.auth.uid
+          && resource.data.status == "pending"
+          && proposalHasEvent(teamId, proposalId, "proposal-withdrawn-" + proposalId, "rule.proposal_withdrawn"));
       }
     }
   }

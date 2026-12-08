@@ -4,6 +4,7 @@ import {
   getDocs,
   doc,
   writeBatch,
+  runTransaction,
   collectionGroup,
   query,
   where,
@@ -72,10 +73,27 @@ export async function upsertMembership(
   action: "member.added" | "member.roleChanged",
   teamId: string,
 ): Promise<Membership> {
-  const batch = writeBatch(db);
-
-  // Use userId as the document ID to enable efficient security rule lookups
   const memberRef = memberDoc(teamId, data.userId);
+  const logRef = doc(activityLogCol(teamId));
+
+  if (action === "member.roleChanged") {
+    return runTransaction(db, async (transaction) => {
+      const current = await transaction.get(memberRef);
+      if (!current.exists() || !current.data().isActive) throw new Error("Medlemskabet er ikke aktivt.");
+      const existing = current.data();
+      if (existing.role === data.role) return existing;
+
+      transaction.update(memberRef, { role: data.role });
+      transaction.set(logRef, {
+        id: logRef.id, teamId, actorId, action, entityType: "membership", entityId: memberRef.id,
+        metadata: { userId: data.userId, previousRole: existing.role, role: data.role },
+        createdAt: new Date().toISOString(),
+      } satisfies ActivityLog);
+      return { ...existing, role: data.role };
+    });
+  }
+
+  const batch = writeBatch(db);
   const membershipDoc: MembershipWriteData = {
     userId: data.userId,
     role: data.role,
@@ -85,8 +103,6 @@ export async function upsertMembership(
   const membership: Membership = { ...membershipDoc, id: data.userId, teamId };
   batch.set(memberRef, membershipDoc);
 
-  const logColRef = activityLogCol(teamId);
-  const logRef = doc(logColRef);
   const logEntry: ActivityLog = {
     id: logRef.id,
     teamId,
@@ -221,7 +237,7 @@ export async function removeMember(
       action: "fine.deleted",
       entityType: "fine",
       entityId: fineDocSnap.id,
-      metadata: { title: fine.title, amount: fine.amount, reason: "member.removed" },
+      metadata: { title: fine.title, amount: fine.amount, assignedTo: fine.assignedTo, reason: "member.removed" },
       createdAt: now,
     };
     fineBatch.set(fineLogRef, fineLog);

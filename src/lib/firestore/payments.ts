@@ -1,3 +1,4 @@
+import { stagePaymentReviewNotification } from "./notifications";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { getCountFromServer, getDocs, getDoc, doc, writeBatch, query, where, onSnapshot } from "firebase/firestore";
 import { auth, db } from "../firebase";
@@ -618,6 +619,7 @@ export async function denyPayment(
   };
   batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
+  stagePaymentReviewNotification(batch, teamId, existing.userId, paymentId, logRef.id, "payment.denied", logEntry.createdAt);
 
   // Update balance: move from pending back to outstanding
   await updateUserSeasonBalance(
@@ -689,6 +691,7 @@ export async function approveClaimedPayment(
   };
   batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
+  stagePaymentReviewNotification(batch, teamId, existing.userId, paymentId, logRef.id, "payment.approved", logEntry.createdAt);
 
   // Update balance: move from pending to approved
   await updateUserSeasonBalance(

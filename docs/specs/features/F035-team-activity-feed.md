@@ -45,3 +45,11 @@ Give both roles a reliable, readable history of team activity across seasons.
 - Show a newly created rule when it comes from an approved proposal.
 - Load older matching events once in stable chronological order and preserve recoverable legacy events at their original dates.
 - Keep audit-only details and operational records out of the team feed.
+
+## Follow-up refinements
+
+- Explain rule amount and member role changes using recorded previous and new values.
+- Show proposal withdrawals and list affected players on fine deletions caused by member removal.
+- Show one tournament-credit entry and explain whether the credit was applied immediately or saved.
+- Record proposal edits, payment destination changes, bulk resets and balance repairs in the admin audit journal. Keep notification activity and interest exemption details out of Historik.
+- Save the payment review and its private recipient notification in the same commit.

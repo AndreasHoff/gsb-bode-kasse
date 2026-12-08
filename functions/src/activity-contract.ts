@@ -9,6 +9,7 @@ export const activityCategories = {
   "rule.proposal_created": "rule",
   "rule.proposal_approved": "rule",
   "rule.proposal_denied": "rule",
+  "rule.proposal_withdrawn": "rule",
   "payment.initiated": "payment",
   "payment.claimed": "payment",
   "payment.approved": "payment",
@@ -34,7 +35,13 @@ export type AuditAction = ActivityAction
   | "interest.exempted"
   | "interest.run.approved"
   | "interest.run.skipped"
-  | "payment.created";
+  | "payment.created"
+  | "rule.proposal_updated"
+  | "team.mobilePayDestinationChanged"
+  | "maintenance.bulkReset"
+  | "season.balancesRepaired";
+
+export type ActivityMemberRole = "member" | "admin";
 
 export type ActivityCategory = (typeof activityCategories)[ActivityAction];
 
@@ -50,5 +57,9 @@ export interface ActivityFeedFields {
   linkMemberId?: string;
   title?: string;
   amount?: number;
+  previousAmount?: number;
+  role?: ActivityMemberRole;
+  previousRole?: ActivityMemberRole;
+  appliedImmediately?: boolean;
   chargedOn?: string;
 }

@@ -1,4 +1,5 @@
 import { getDocs, getDoc, doc, setDoc, query, where, collection, orderBy } from "firebase/firestore";
+import type { WriteBatch } from "firebase/firestore";
 import { db } from "../firebase";
 import type { Notification } from "../../types/domain";
 
@@ -30,7 +31,7 @@ export async function getUnreadNotifications(
     orderBy("createdAt", "desc"),
   );
   const snap = await getDocs(q);
-  return snap.docs.map((d) => d.data() as Notification);
+  return snap.docs.map((d) => d.data() as Notification).filter((notification) => !notification.deletedAt);
 }
 
 /**
@@ -46,57 +47,31 @@ export async function getAllNotifications(
     orderBy("createdAt", "desc"),
   );
   const snap = await getDocs(q);
-  return snap.docs.map((d) => d.data() as Notification);
+  return snap.docs.map((d) => d.data() as Notification).filter((notification) => !notification.deletedAt);
 }
 
-/**
- * Creates a notification for a user when their payment is approved.
- */
-export async function createApprovedNotification(
+/** Stage the private notification alongside the review and its activity record. */
+export function stagePaymentReviewNotification(
+  batch: WriteBatch,
   teamId: string,
   userId: string,
   paymentId: string,
-): Promise<Notification> {
-  const colRef = userNotificationsCol(teamId, userId);
-  const docRef = doc(colRef);
+  reviewId: string,
+  type: Notification["type"],
+  createdAt: string,
+): void {
+  const ref = notificationDoc(teamId, userId, reviewId);
   const notification: Notification = {
-    id: docRef.id,
+    id: reviewId,
     userId,
     teamId,
-    type: "payment.approved",
+    type,
     paymentId,
-    message: "Din betaling er godkendt ✓",
+    message: type === "payment.approved" ? "Din betaling er godkendt ✓" : "Din betaling blev afvist. Prøv igen →",
     read: false,
-    createdAt: new Date().toISOString(),
+    createdAt,
   };
-
-  await setDoc(docRef, notification);
-  return notification;
-}
-
-/**
- * Creates a notification for a user when their payment is denied.
- */
-export async function createDeniedNotification(
-  teamId: string,
-  userId: string,
-  paymentId: string,
-): Promise<Notification> {
-  const colRef = userNotificationsCol(teamId, userId);
-  const docRef = doc(colRef);
-  const notification: Notification = {
-    id: docRef.id,
-    userId,
-    teamId,
-    type: "payment.denied",
-    paymentId,
-    message: "Din betaling blev afvist. Prøv igen →",
-    read: false,
-    createdAt: new Date().toISOString(),
-  };
-
-  await setDoc(docRef, notification);
-  return notification;
+  batch.set(ref, notification);
 }
 
 /**

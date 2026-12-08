@@ -58,3 +58,14 @@ Compare migration counts after re-running the dry run and verify a historical ru
 ## Review decisions
 
 This proposal treats the current team as the audience and includes previous seasons. It assumes that teammates can see names and amounts for the requested events. It keeps exemption details and technical balance updates in the admin audit journal. These are reviewable product choices before implementation.
+
+
+## Follow-up event policy
+
+Store the previous and new fine-rule amounts or membership roles on the committed event. Retain the affected members on fine deletions caused by removing a member. For older removals, recover member attribution only when the fine still has the matching deletion timestamp.
+
+Publish proposal withdrawals as team events. Retain proposal edits, MobilePay destination changes, per-batch reset summaries and repaired season totals in the admin audit journal. A reset operation ID links all committed batches. Record only whether the MobilePay destination was configured before and after the change. Keep interest exemptions and notification state private.
+
+Publish a tournament-credit award once with its immediate or saved status. The original accounting records remain in the journal. Applying the backfill removes any previously projected synthetic credit fines identified by the original journal entry.
+
+Create claimed-payment approval and decline notifications in the same commit as the review. Firestore rules bind each notification to that review and restrict reading and dismissal to the active recipient.

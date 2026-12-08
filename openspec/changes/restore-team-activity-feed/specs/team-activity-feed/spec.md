@@ -115,3 +115,38 @@ Historik SHALL include recoverable legacy events alongside new events using thei
 - **WHEN** history includes legacy action names, string timestamps or a member who has since left
 - **THEN** recoverable rows appear in chronological order with Danish text and the available details
 - **AND** running the migration again leaves each occurrence visible once
+
+### Requirement: Explain corrections and decisions
+
+Historik SHALL display old and new fine-rule amounts and membership roles when recorded. It SHALL show who withdrew a fine-rule proposal and identify affected members on fine deletions caused by member removal. A tournament credit SHALL appear once and indicate whether it was applied immediately or saved for later.
+
+#### Scenario: An admin applies a tournament credit immediately
+
+- **WHEN** an award creates an internal negative fine
+- **THEN** Historik shows the award and its immediate-application status in one entry
+- **AND** the audit journal retains the corresponding accounting records
+
+#### Scenario: Older events have incomplete details
+
+- **WHEN** a legacy event lacks a recorded previous value
+- **THEN** Historik displays supported details without inventing a previous value
+
+### Requirement: Record sensitive operational actions privately
+
+The admin audit journal SHALL record proposal edits, MobilePay destination changes, committed bulk reset batches and balance repairs. The MobilePay destination itself SHALL be omitted from activity records.
+
+#### Scenario: An admin changes payment settings or completes a repair
+
+- **WHEN** a change to the MobilePay destination or a balance repair commits
+- **THEN** an admin can see the corresponding audit record
+- **AND** the operation does not appear in the shared timeline
+
+### Requirement: Preserve payment review notifications
+
+Approving or declining a claimed payment SHALL commit the review and the recipient notification together. Active recipients SHALL be able to read and dismiss their notifications.
+
+#### Scenario: An admin reviews a payment
+
+- **WHEN** approval or decline commits
+- **THEN** the payer can see the notification and mark it as read
+- **AND** other team members cannot read or alter it

@@ -1,4 +1,4 @@
-import { getDocs, getDoc, doc, writeBatch } from "firebase/firestore";
+import { getDocs, getDoc, doc, runTransaction, writeBatch } from "firebase/firestore";
 import { db } from "../firebase";
 import { fineRulesCol, fineRuleDoc, activityLogCol } from "./refs";
 import type { FineRule, ActivityLog } from "../../types/domain";
@@ -57,31 +57,28 @@ export async function updateFineRule(
   updates: Partial<Omit<FineRule, "id" | "teamId" | "createdBy" | "createdAt">>,
   actorId: string,
 ): Promise<FineRule> {
-  const existing = await getFineRule(teamId, ruleId);
-  if (!existing) throw new Error(`FineRule ${ruleId} not found in team ${teamId}`);
+  const ruleRef = fineRuleDoc(teamId, ruleId);
+  const audit = doc(activityLogCol(teamId));
+  return runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(ruleRef);
+    if (!snapshot.exists()) throw new Error(`FineRule ${ruleId} not found in team ${teamId}`);
+    const existing = snapshot.data();
+    const updated: FineRule = { ...existing, ...updates };
+    if (Object.keys(updates).every((key) => updated[key as keyof FineRule] === existing[key as keyof FineRule])) {
+      return existing;
+    }
 
-  const updated: FineRule = { ...existing, ...updates };
-
-  const batch = writeBatch(db);
-
-  batch.set(fineRuleDoc(teamId, ruleId), updated);
-
-  const logColRef = activityLogCol(teamId);
-  const logRef = doc(logColRef);
-  const logEntry: ActivityLog = {
-    id: logRef.id,
-    teamId,
-    actorId,
-    action: "rule.updated",
-    entityType: "fineRule",
-    entityId: ruleId,
-    metadata: { title: updated.title, amount: updated.amount },
-    createdAt: new Date().toISOString(),
-  };
-  batch.set(logRef, logEntry);
-
-  await batch.commit();
-  return updated;
+    transaction.set(ruleRef, updated);
+    transaction.set(audit, {
+      id: audit.id, teamId, actorId, action: "rule.updated", entityType: "fineRule", entityId: ruleId,
+      metadata: {
+        title: updated.title, amount: updated.amount,
+        ...(existing.amount !== updated.amount && { previousAmount: existing.amount }),
+      },
+      createdAt: new Date().toISOString(),
+    } satisfies ActivityLog);
+    return updated;
+  });
 }
 
 /**

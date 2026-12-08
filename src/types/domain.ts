@@ -202,4 +202,5 @@ export interface Notification {
   message: string;
   read: boolean;
   createdAt: string;
+  deletedAt?: string;
 }

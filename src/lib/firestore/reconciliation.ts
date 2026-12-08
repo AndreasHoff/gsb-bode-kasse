@@ -1,9 +1,9 @@
-import { writeBatch } from "firebase/firestore";
-import { db } from "../firebase";
+import { doc, writeBatch } from "firebase/firestore";
+import { auth, db } from "../firebase";
 import { getSeasonBalances } from "./balances";
 import { getSeason } from "./seasons";
-import { seasonDoc } from "./refs";
-import type { Season } from "../../types/domain";
+import { activityLogCol, seasonDoc } from "./refs";
+import type { ActivityLog } from "../../types/domain";
 
 /**
  * Reconciliation result for a single season
@@ -87,13 +87,15 @@ export async function reconcileSeasonTotals(
   if (healed) {
     const batch = writeBatch(db);
     const seasonRef = seasonDoc(teamId, seasonId);
-    const updated: Season = {
-      ...season,
-      totalOutstanding: correctOutstanding,
-      totalPendingBalance: correctPending,
-      totalApprovedBalance: correctApproved,
-    };
-    batch.set(seasonRef, updated);
+    const actorId = auth.currentUser?.uid;
+    if (!actorId) throw new Error("Log ind for at afstemme sæsonen.");
+    const audit = doc(activityLogCol(teamId));
+    batch.update(seasonRef, after);
+    batch.set(audit, {
+      id: audit.id, teamId, actorId, action: "season.balancesRepaired", entityType: "season", entityId: seasonId,
+      metadata: { before, after },
+      createdAt: new Date().toISOString(),
+    } satisfies ActivityLog);
     await batch.commit();
   }
 

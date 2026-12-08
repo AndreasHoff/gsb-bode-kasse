@@ -9,16 +9,17 @@
  */
 
 import { config } from "dotenv";
-import * as admin from "firebase-admin";
 import { cert, initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import type { Firestore } from "firebase-admin/firestore";
+import type { AuditAction } from "../../functions/src/activity-contract";
 import fs from "fs";
 
 // Load environment variables
 config({ path: ".env.local" });
 
 // Try to initialize Firebase Admin SDK with service account
-let db: admin.firestore.Firestore;
+let db: Firestore;
 
 const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
 
@@ -112,7 +113,7 @@ async function getSeasonBalances(teamId: string, seasonId: string): Promise<User
 
 async function getTeam(teamId: string) {
   const snap = await db.collection("teams").doc(teamId).get();
-  return snap.exists ? { id: snap.id, ...snap.data() } : null;
+  return snap.exists ? { id: snap.id, name: snap.get("name") as string | undefined } : null;
 }
 
 async function reconcileSeasonTotals(teamId: string, seasonId: string): Promise<ReconciliationResult> {
@@ -161,13 +162,14 @@ async function reconcileSeasonTotals(teamId: string, seasonId: string): Promise<
   if (healed) {
     const batch = db.batch();
     const seasonRef = db.collection(`teams/${teamId}/seasons`).doc(seasonId);
-    const updated: Season = {
-      ...season,
-      totalOutstanding: correctOutstanding,
-      totalPendingBalance: correctPending,
-      totalApprovedBalance: correctApproved,
-    };
-    batch.set(seasonRef, updated);
+    batch.update(seasonRef, after);
+    const audit = db.collection(`teams/${teamId}/activityLog`).doc();
+    batch.create(audit, {
+      teamId, actorId: "system", action: "season.balancesRepaired" satisfies AuditAction,
+      entityType: "season", entityId: seasonId,
+      metadata: { before, after, source: "reconcile-seasons" },
+      createdAt: FieldValue.serverTimestamp(),
+    });
     await batch.commit();
   }
 

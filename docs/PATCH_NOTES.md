@@ -9,6 +9,8 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 - Medlemmer og administratorer kan se holdets bøder, bøderegler, betalingsstatus og rentegebyrer i Historik på tværs af sæsoner.
 - Filtrér Historik efter aktivitet eller medlem, og hent ældre aktiviteter.
 - Se, om en MobilePay-betaling er registreret, godkendt eller afvist, og hvem der har fået et rentegebyr.
+- Historik viser ændringer i bødebeløb og medlemsroller, tilbagetrukne forslag og om turneringskredit blev brugt med det samme eller gemt til senere.
+- Medlemmer får en privat besked, når en administrator godkender eller afviser deres betaling.
 
 ---
 

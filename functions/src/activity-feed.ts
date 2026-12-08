@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { FieldPath, Timestamp } from "firebase-admin/firestore";
 import type { DocumentData, DocumentSnapshot, Firestore } from "firebase-admin/firestore";
 import { activityCategories } from "./activity-contract";
-import type { ActivityAction, ActivityFeedFields } from "./activity-contract";
+import type { ActivityAction, ActivityFeedFields, ActivityMemberRole } from "./activity-contract";
 
 type Row = ActivityFeedFields & { createdAt: Timestamp };
 
@@ -36,12 +36,28 @@ function timestamp(value: unknown): Timestamp | undefined {
   return Number.isFinite(milliseconds) ? Timestamp.fromMillis(milliseconds) : undefined;
 }
 
+function amountValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function memberRole(value: unknown): ActivityMemberRole | undefined {
+  return value === "member" || value === "admin" ? value : undefined;
+}
+
+function isCreditAccountingEntry(entry: DocumentData): boolean {
+  const metadata = object(entry.metadata);
+  return entry.action === "fine.assigned" && entry.entityType === "fine" &&
+    (metadata.accountingPurpose === "tournamentCredit" ||
+      (metadata.title === "Turnering kredit 🏆" && (amountValue(metadata.amount) ?? 0) < 0 && !!id(metadata.paymentId)));
+}
+
 export function buildActivityRow(
   entry: DocumentData,
   names: ReadonlyMap<string, string>,
   paymentOwner?: string,
   committedAt?: Timestamp,
 ): Row | null {
+  if (isCreditAccountingEntry(entry)) return null;
   const rawAction = text(entry.action);
   const action = rawAction && (Object.prototype.hasOwnProperty.call(aliases, rawAction) ? aliases[rawAction] : rawAction);
   const createdAt = committedAt ?? timestamp(entry.createdAt);
@@ -70,7 +86,12 @@ export function buildActivityRow(
     text(metadata.title ?? metadata.proposalTitle ?? metadata.name ?? metadata.seasonName) : undefined;
   const recordedAmount = canonicalAction === "credit.applied" ? metadata.creditApplied :
     canonicalAction === "credit.expired" ? metadata.creditLost : metadata.amount;
-  const amount = typeof recordedAmount === "number" && Number.isFinite(recordedAmount) ? recordedAmount : undefined;
+  const amount = amountValue(recordedAmount);
+  const previousAmount = canonicalAction === "rule.updated" ? amountValue(metadata.previousAmount) : undefined;
+  const role = canonicalAction === "member.roleChanged" ? memberRole(metadata.role) : undefined;
+  const previousRole = role ? memberRole(metadata.previousRole) : undefined;
+  const appliedImmediately = canonicalAction === "credit.tournament_awarded" &&
+    typeof metadata.appliedImmediately === "boolean" ? metadata.appliedImmediately : undefined;
   const chargedOn = typeof metadata.chargedOn === "string" && /^\d{4}-\d{2}-\d{2}$/.test(metadata.chargedOn) ?
     metadata.chargedOn : undefined;
 
@@ -80,6 +101,10 @@ export function buildActivityRow(
     subjectNames: subjectIds.map((value) => names.get(value) ?? "en spiller"),
     ...(title !== undefined && { title }),
     ...(amount !== undefined && { amount }),
+    ...(previousAmount !== undefined && previousAmount !== amount && { previousAmount }),
+    ...(role && { role }),
+    ...(previousRole && previousRole !== role && { previousRole }),
+    ...(appliedImmediately !== undefined && { appliedImmediately }),
     ...(category === "interest" && chargedOn && { chargedOn }),
   };
 }
@@ -107,14 +132,19 @@ export async function publishActivity(
 ): Promise<"published" | "existing" | "skipped" | "malformed"> {
   const data = snapshot.data();
   if (!data || data.teamId !== teamId) return "malformed";
+  const team = db.collection("teams").doc(teamId);
+  const feed = team.collection("activityFeed");
+  if (isCreditAccountingEntry(data)) {
+    // Older versions may have projected this row already. The original audit entry stays intact.
+    if (legacy && !dryRun) await feed.doc(stableId("audit", snapshot.id)).delete();
+    return "skipped";
+  }
   const committedAt = legacy ? undefined : snapshot.createTime;
   const preliminary = buildActivityRow(data, new Map(), undefined, committedAt);
   if (!preliminary) {
     return timestamp(data.createdAt) && id(data.entityId) ? "skipped" : "malformed";
   }
 
-  const team = db.collection("teams").doc(teamId);
-  const feed = team.collection("activityFeed");
   const entryRef = feed.doc(feedId(snapshot.id, preliminary));
   const relatedRuleId = data.action === "rule.proposed_approved" ? id(object(data.metadata).ruleId) : undefined;
   const recoveredRuleRef = relatedRuleId ? feed.doc(stableId("rule", relatedRuleId)) : undefined;
@@ -125,7 +155,19 @@ export async function publishActivity(
   if (legacy && preliminary.category === "payment" && !id(object(data.metadata).userId)) {
     paymentOwner = id((await team.collection("payments").doc(preliminary.entityId).get()).get("userId"));
   }
-  const userIds = [...new Set([...preliminary.memberIds, ...(paymentOwner ? [paymentOwner] : [])])];
+  const metadata = object(data.metadata);
+  let rowData = data;
+  if (legacy && preliminary.action === "fine.deleted" && metadata.reason === "member.removed" &&
+      !preliminary.subjectIds.length) {
+    const fine = await team.collection("fines").doc(preliminary.entityId).get();
+    const deletedAt = timestamp(fine.get("deletedAt"));
+    if (deletedAt?.isEqual(preliminary.createdAt)) {
+      rowData = { ...data, metadata: { ...metadata, assignedTo: fine.get("assignedTo") } };
+    }
+  }
+  const userIds = [...new Set([
+    ...preliminary.memberIds, ...ids(object(rowData.metadata).assignedTo), ...(paymentOwner ? [paymentOwner] : []),
+  ])];
   const names = new Map<string, string>();
   // Keep each Admin SDK read batch bounded for historical bulk assignments.
   for (let offset = 0; offset < userIds.length; offset += 100) {
@@ -136,7 +178,7 @@ export async function publishActivity(
     }
   }
 
-  const row = buildActivityRow(data, names, paymentOwner, committedAt);
+  const row = buildActivityRow(rowData, names, paymentOwner, committedAt);
   if (!row) return "malformed";
   // A shareable member context link requires an existing active membership.
   if (row.subjectIds.length === 1) {

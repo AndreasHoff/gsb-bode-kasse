@@ -12,12 +12,10 @@ export async function changeMemberRole(
     role: newRole,
   };
 
-  await upsertMembership(
+  return upsertMembership(
     updatedMembership,
     actorId,
     "member.roleChanged",
     teamId,
   );
-
-  return updatedMembership;
 }

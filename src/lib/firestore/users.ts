@@ -1,7 +1,6 @@
-import { documentId, getDoc, getDocs, query, setDoc, where, writeBatch } from "firebase/firestore";
-import { usersCol } from "./refs";
-import { userDoc } from "./refs";
-import type { User } from "../../types/domain";
+import { doc, documentId, getDoc, getDocs, query, setDoc, where, writeBatch } from "firebase/firestore";
+import { activityLogCol, usersCol, userDoc } from "./refs";
+import type { ActivityLog, User } from "../../types/domain";
 import { db } from "../firebase";
 
 export async function getUserProfile(userId: string): Promise<User | null> {
@@ -141,7 +140,10 @@ export async function wipeFineDataForTeam(teamId: string, actorId: string): Prom
   const MAX_OPS_PER_BATCH = 400;
   let paymentsDeleted = 0;
 
-  const { deletedIds, errors } = await bulkSoftDeleteFines(teamId, allFines.map((fine) => fine.id), actorId);
+  const operationId = doc(activityLogCol(teamId)).id;
+  const { deletedIds, errors } = await bulkSoftDeleteFines(
+    teamId, allFines.map((fine) => fine.id), actorId, undefined, operationId,
+  );
   if (errors.length) throw new Error("Nogle bøder kunne ikke slettes. Prøv igen.");
   const finesDeleted = deletedIds.length;
 
@@ -153,10 +155,16 @@ export async function wipeFineDataForTeam(teamId: string, actorId: string): Prom
     for (const payment of paymentsToDelete) {
       const pRef = paymentDoc(teamId, payment.id);
       batch.delete(pRef);
-      paymentsDeleted++;
     }
 
+    const audit = doc(activityLogCol(teamId));
+    batch.set(audit, {
+      id: audit.id, teamId, actorId, action: "maintenance.bulkReset", entityType: "team", entityId: teamId,
+      metadata: { operationId, phase: "payments", count: paymentsToDelete.length },
+      createdAt: new Date().toISOString(),
+    } satisfies ActivityLog);
     await batch.commit();
+    paymentsDeleted += paymentsToDelete.length;
   }
 
   console.log(`Successfully wiped ${finesDeleted} fines and ${paymentsDeleted} payments for team ${teamId}.`);

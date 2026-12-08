@@ -13,6 +13,7 @@ export const activityLabels: Record<ActivityAction, string> = {
   "rule.proposal_created": "Bøderegel foreslået",
   "rule.proposal_approved": "Forslag godkendt",
   "rule.proposal_denied": "Forslag afvist",
+  "rule.proposal_withdrawn": "Forslag trukket tilbage",
   "payment.initiated": "Betaling registreret",
   "payment.claimed": "Betaling meldt som betalt",
   "payment.approved": "Betaling godkendt",
@@ -32,11 +33,25 @@ export const activityLabels: Record<ActivityAction, string> = {
   "credit.expired": "Turneringskredit udløbet",
 };
 
+const roleLabels = { admin: "Administrator", member: "Medlem" };
+
 const chargeDate = new Intl.DateTimeFormat("da-DK", { dateStyle: "medium", timeZone: "UTC" });
 
 export function describeActivity(entry: ActivityFeedEntry): string {
   const details = [entry.title, entry.subjectNames.join(", ")];
-  if (entry.amount !== undefined) details.push(formatAmount(entry.amount));
+  if (entry.amount !== undefined) {
+    details.push(entry.previousAmount === undefined
+      ? formatAmount(entry.amount)
+      : `${formatAmount(entry.previousAmount)} → ${formatAmount(entry.amount)}`);
+  }
+  if (entry.role) {
+    details.push(entry.previousRole
+      ? `${roleLabels[entry.previousRole]} → ${roleLabels[entry.role]}`
+      : roleLabels[entry.role]);
+  }
+  if (entry.appliedImmediately !== undefined) {
+    details.push(entry.appliedImmediately ? "Brugt med det samme" : "Gemt til senere");
+  }
   if (entry.action === "payment.initiated") details.push("Afventer godkendelse");
   if (entry.chargedOn) {
     const date = new Date(`${entry.chargedOn}T00:00:00Z`);
