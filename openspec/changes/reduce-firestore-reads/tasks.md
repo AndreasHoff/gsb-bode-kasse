@@ -14,7 +14,8 @@
 - [ ] 2.1 Define the persisted, versioned projection and readiness contract. Verify operator and client permissions and check the candidate audit against existing records.
 - [ ] 2.2 Maintain the projection in authoritative mutations with retries and concurrency handling. Run transaction tests for simultaneous state changes, rollback, mixed payments, refunds, interest deletion, and repeated operations.
 - [ ] 2.3 Build a resumable dry-run and backfill with readiness checks. Compare each season's totals to the canonical records before enabling the new read path. Verify that rerunning produces the same result and that concurrent changes are reconciled.
-- [ ] 2.4 Switch Hold to the scoped roster and verified summaries. Verify the 90-document budget for the reference fixture, no global queries, authorized badges loaded separately, and a working fallback for unverified seasons.
+- [x] 2.4a Scope Hold profile lookups to active team members. Verify no global users query.
+- [ ] 2.4 Switch Hold to verified summaries. Verify the 90-document budget for the reference fixture, no global queries, authorized badges loaded separately, and a working fallback for unverified seasons.
 
 ## 3. Current obligations and scheduler
 

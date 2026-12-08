@@ -7,6 +7,7 @@ import type { Season } from "../../types/domain";
 const firestore = vi.hoisted(() => ({
   getActiveSeason: vi.fn(),
   getUsers: vi.fn(),
+  getUsersByIds: vi.fn(),
   getMemberships: vi.fn(),
   getSeasonBalances: vi.fn(),
   getPaymentsForReconciliation: vi.fn(),
@@ -46,8 +47,8 @@ describe("Hold snapshot", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     firestore.getActiveSeason.mockResolvedValue(season);
-    firestore.getUsers.mockResolvedValue([{ id: "member-1", name: "Spiller En" }]);
-    firestore.getMemberships.mockResolvedValue([{ userId: "member-1", role: "member" }]);
+    firestore.getUsersByIds.mockResolvedValue([{ id: "member-1", name: "Spiller En" }]);
+    firestore.getMemberships.mockResolvedValue([{ userId: "member-1", role: "member", isActive: true }]);
     firestore.getSeasonBalances.mockResolvedValue([balance]);
     firestore.getPaymentsForReconciliation.mockResolvedValue([]);
     firestore.getInterestChargesForSeason.mockResolvedValue([{ userId: "member-1", amount: 5 }]);
@@ -68,6 +69,17 @@ describe("Hold snapshot", () => {
     expect(firestore.getInterestChargesForSeason).toHaveBeenCalledTimes(1);
     expect(firestore.getPendingInterestRunForTeam).not.toHaveBeenCalled();
     expect(firestore.getClaimedPaymentCount).not.toHaveBeenCalled();
+  });
+
+  it("only looks up profiles for active members of the selected team", async () => {
+    firestore.getMemberships.mockResolvedValue([
+      { userId: "member-1", role: "member", isActive: true },
+      { userId: "inactive", role: "member", isActive: false },
+    ]);
+    renderHold();
+    expect(await screen.findByRole("button", { name: /Spiller En/ })).toBeVisible();
+    expect(firestore.getUsersByIds).toHaveBeenCalledWith(["member-1"]);
+    expect(firestore.getUsers).not.toHaveBeenCalled();
   });
 
   it("uses the season balance for pending badges without loading payment history", async () => {
@@ -120,7 +132,7 @@ describe("Hold snapshot", () => {
     firestore.getActiveSeason.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     const { rerender, view, onSeasonChange } = renderHold();
     firestore.getActiveSeason.mockResolvedValue({ id: "season-2", name: "Sæson 27/28" });
-    firestore.getUsers.mockResolvedValue([{ id: "member-2", name: "Spiller To" }]);
+    firestore.getUsersByIds.mockResolvedValue([{ id: "member-2", name: "Spiller To" }]);
     rerender(view(true, "team-2"));
     expect(await screen.findByRole("button", { name: /Spiller To/ })).toBeVisible();
 

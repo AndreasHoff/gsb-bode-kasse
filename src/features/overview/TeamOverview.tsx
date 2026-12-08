@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getActiveSeason,
   getMemberships,
-  getUsers,
+  getUsersByIds,
   getSeasonBalances,
   getClaimedPaymentCount,
   getInterestChargesForSeason,
@@ -56,22 +56,20 @@ type HoldSnapshot = {
 };
 
 async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
-  const [season, users, memberships] = await Promise.all([
+  const [season, memberships] = await Promise.all([
     getActiveSeason(teamId),
-    getUsers(),
     getMemberships(teamId),
   ]);
-
-  const membershipByUserId = new Map<string, Membership>();
-  for (const m of memberships) {
-    membershipByUserId.set(m.userId, m);
-  }
-
   if (!season) {
     return { season: null, memberStats: [], totalIssued: 0, totalOwed: 0, totalPaid: 0 };
   }
 
-  const [seasonBalanceData, interestCharges] = await Promise.all([
+  const membershipByUserId = new Map<string, Membership>();
+  for (const membership of memberships) {
+    if (membership.isActive && membership.userId) membershipByUserId.set(membership.userId, membership);
+  }
+  const [users, seasonBalanceData, interestCharges] = await Promise.all([
+    getUsersByIds([...membershipByUserId.keys()]),
     getSeasonBalances(teamId, season.id),
     getInterestChargesForSeason(teamId, season.id),
   ]);
