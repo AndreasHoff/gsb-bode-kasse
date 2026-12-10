@@ -141,4 +141,27 @@ describe("Hold snapshot", () => {
     expect(onSeasonChange).toHaveBeenCalledTimes(1);
     expect(onSeasonChange).toHaveBeenCalledWith("season-2");
   });
+
+  it("excludes stale balances from inactive members when computing Skyldigt", async () => {
+    // A removed member may still have a non-zero UserSeasonBalance in the database
+    // because removeMember() previously did not zero it out. The aggregate totals
+    // must only reflect active members regardless.
+    firestore.getMemberships.mockResolvedValue([
+      { userId: "active-1", role: "member", isActive: true },
+      { userId: "removed-1", role: "member", isActive: false },
+    ]);
+    firestore.getSeasonBalances.mockResolvedValue([
+      { userId: "active-1", outstandingBalance: 100, pendingBalance: 0, approvedBalance: 0 },
+      // Stale balance left behind by removeMember bug
+      { userId: "removed-1", outstandingBalance: 200, pendingBalance: 0, approvedBalance: 0 },
+    ]);
+    firestore.getUsersByIds.mockResolvedValue([{ id: "active-1", name: "Aktiv Spiller" }]);
+    firestore.getInterestChargesForSeason.mockResolvedValue([]);
+
+    renderHold();
+    await screen.findByRole("button", { name: /Aktiv Spiller/ });
+
+    const skyldigt = screen.getByText("Skyldigt").closest(".team-stat-card");
+    expect(skyldigt).toHaveTextContent("100 kr");
+  });
 });

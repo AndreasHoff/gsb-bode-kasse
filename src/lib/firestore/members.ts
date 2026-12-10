@@ -254,62 +254,89 @@ export async function removeMember(
     await fineBatch.commit();
   }
 
-  // Reset pending credits for all seasons (F031)
+  // Reset all unpaid balances and pending credits for all seasons.
+  // When a member is removed their fines are soft-deleted above, but the
+  // UserSeasonBalance documents are not automatically updated by that batch.
+  // We must explicitly zero out outstandingBalance and pendingBalance here so
+  // that team aggregate totals (e.g. "SKYLDIGT" on TeamOverview) stay correct.
   const balancesSnap = await getDocs(
     query(
       userSeasonBalancesCol(teamId),
       where("userId", "==", userId),
     ),
   );
-  
-  const balancesWithCredit = balancesSnap.docs.filter((d) => {
+
+  const balancesToReset = balancesSnap.docs.filter((d) => {
     const balance = d.data() as UserSeasonBalance;
-    return (balance.pendingCredit ?? 0) > 0;
+    return (
+      balance.outstandingBalance > 0 ||
+      balance.pendingBalance > 0 ||
+      (balance.pendingCredit ?? 0) > 0
+    );
   });
 
-  if (balancesWithCredit.length > 0) {
-    let creditBatch = writeBatch(db);
-    let creditOpsCount = 0;
+  if (balancesToReset.length > 0) {
+    let balanceBatch = writeBatch(db);
+    let balanceOpsCount = 0;
 
-    for (const balanceDocSnap of balancesWithCredit) {
+    for (const balanceDocSnap of balancesToReset) {
       const balance = balanceDocSnap.data() as UserSeasonBalance;
       const creditLost = balance.pendingCredit ?? 0;
 
-      // Reset pending credit
       const updated: UserSeasonBalance = {
         ...balance,
+        outstandingBalance: 0,
+        pendingBalance: 0,
         pendingCredit: 0,
         updatedAt: now,
       };
-      creditBatch.set(balanceDocSnap.ref, updated);
+      balanceBatch.set(balanceDocSnap.ref, updated);
 
-      // Log credit expiration
-      const creditLogRef = doc(logColRef);
-      const creditLog: ActivityLog = {
-        id: creditLogRef.id,
+      if (creditLost > 0) {
+        const creditLogRef = doc(logColRef);
+        balanceBatch.set(creditLogRef, {
+          id: creditLogRef.id,
+          teamId,
+          actorId,
+          action: "credit.expired",
+          entityType: "userSeasonBalance",
+          entityId: balance.id,
+          metadata: { userId, creditLost },
+          createdAt: now,
+        } satisfies ActivityLog);
+        balanceOpsCount += 1;
+      }
+
+      const balanceLogRef = doc(logColRef);
+      balanceBatch.set(balanceLogRef, {
+        id: balanceLogRef.id,
         teamId,
         actorId,
-        action: "credit.expired",
+        action: "balance.updated",
         entityType: "userSeasonBalance",
         entityId: balance.id,
         metadata: {
           userId,
-          creditLost,
+          seasonId: balance.seasonId,
+          delta: {
+            outstandingBalance: -balance.outstandingBalance,
+            pendingBalance: -balance.pendingBalance,
+          },
+          trigger: "member.removed",
         },
         createdAt: now,
-      };
-      creditBatch.set(creditLogRef, creditLog);
+      } satisfies ActivityLog);
 
-      creditOpsCount += 2;
-      if (creditOpsCount >= MAX_OPS) {
-        await creditBatch.commit();
-        creditBatch = writeBatch(db);
-        creditOpsCount = 0;
+      balanceOpsCount += 2;
+      if (balanceOpsCount >= MAX_OPS) {
+        await balanceBatch.commit();
+        balanceBatch = writeBatch(db);
+        balanceOpsCount = 0;
       }
     }
 
-    if (creditOpsCount > 0) {
-      await creditBatch.commit();
+    if (balanceOpsCount > 0) {
+      await balanceBatch.commit();
     }
   }
 

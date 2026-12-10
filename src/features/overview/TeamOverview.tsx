@@ -88,21 +88,23 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
     interestByUserId.set(charge.userId, current + charge.amount);
   }
 
-  // Calculate team aggregates from member balances + interest charges
-  // This ensures consistency: totalIssued = totalOwed + totalPaid
+  // Calculate team aggregates from member balances + interest charges.
+  // Only include balances for active members so that stale balance records
+  // from removed/inactive members do not inflate the totals.
   let aggIssued = 0;
   let aggOwed = 0;
   let aggPaid = 0;
 
-  // Sum all member balances
   for (const balance of seasonBalanceData) {
+    if (!membershipByUserId.has(balance.userId)) continue;
     aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance;
     aggOwed += balance.outstandingBalance + balance.pendingBalance;
     aggPaid += balance.approvedBalance;
   }
 
-  // Add unpaid interest charges to both issued and owed
-  for (const interestAmount of interestByUserId.values()) {
+  // Add unpaid interest charges to both issued and owed (only for active members)
+  for (const [userId, interestAmount] of interestByUserId.entries()) {
+    if (!membershipByUserId.has(userId)) continue;
     aggIssued += interestAmount;
     aggOwed += interestAmount;
   }
