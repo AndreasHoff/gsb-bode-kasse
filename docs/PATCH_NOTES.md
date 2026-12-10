@@ -4,6 +4,12 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 
 ---
 
+## v1.9.2 — 10. december 2026
+
+- Medlemmer kan igen starte og registrere en MobilePay-betaling efter rettelsen af betalingsservicen.
+
+---
+
 ## v1.9.1 — 10. december 2026
 
 - Medlemmer, der har meldt en MobilePay-betaling som gennemført, får ikke nye renter på de dækkede bøder, mens en administrator behandler betalingen.

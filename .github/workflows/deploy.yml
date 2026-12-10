@@ -31,6 +31,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Functions dependencies
+        run: npm --prefix functions ci
+
+      - name: Test Firebase backend
+        run: npm run test:emulator
+
+      - name: Build Functions
+        run: npm run build:functions
+
+      - name: Verify deployed payment function
+        run: npm run smoke:payment-function
+
       - name: Validate Firebase env vars
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
