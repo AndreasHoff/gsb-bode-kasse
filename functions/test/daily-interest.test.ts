@@ -7,7 +7,7 @@ function record(id: string, fields: Record<string, unknown>, exists = true) {
 }
 
 type Query = { collection: string; id?: string; filters: [string, string, unknown][] };
-function fixture(opts: { existing?: boolean; excluded?: boolean; legacy?: boolean; covered?: boolean } = {}) {
+function fixture(opts: { existing?: boolean; excluded?: boolean; legacy?: boolean; covered?: "legacy" | "modern" } = {}) {
   function collection(name: string, filters: Query["filters"] = []) {
     return {
       collection: name, filters,
@@ -28,10 +28,13 @@ function fixture(opts: { existing?: boolean; excluded?: boolean; legacy?: boolea
         return { docs: [record("fine-1", { amount: 50 }), record("fine-2", { amount: 5, deletedAt: true })] };
       }
       if (query.collection === "payments" && query.filters[0]?.[0] === "fineId") {
-        return { docs: [record("legacy-payment", { userId: "member-1", status: opts.covered ? "claimed" : "disputed", fineId: "fine-1" })] };
+        return { docs: [record("legacy-payment", { userId: "member-1", status: opts.covered === "legacy" ? "claimed" : "disputed", fineId: "fine-1" })] };
       }
       if (query.collection === "payments") {
-        return { docs: [record("other-member-payment", { userId: "member-2", status: "approved", fineIds: ["fine-1"] })] };
+        const payment = opts.covered === "modern"
+          ? record("modern-payment", { userId: "member-1", status: "claimed", fineIds: ["fine-1"] })
+          : record("other-member-payment", { userId: "member-2", status: "approved", fineIds: ["fine-1"] });
+        return { docs: [payment] };
       }
       return { docs: [record("balance-1", {})] };
     }),
@@ -69,7 +72,13 @@ describe("daily interest", () => {
     expect(transaction.update).toHaveBeenCalledTimes(1);
   });
 
-  it.each([{ existing: true }, { legacy: true }, { covered: true }, { excluded: true }])("skips when ineligible or already charged: %o", async (options) => {
+  it.each([
+    { existing: true },
+    { legacy: true },
+    { covered: "legacy" as const },
+    { covered: "modern" as const },
+    { excluded: true },
+  ])("skips when ineligible or already charged: %o", async (options) => {
     const { transaction, charge } = fixture(options);
     await expect(charge()).resolves.toBe(false);
     expect(transaction.create).not.toHaveBeenCalled();

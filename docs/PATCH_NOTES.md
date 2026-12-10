@@ -4,6 +4,12 @@ Udviklerfokuseret ændringslog. Opdater denne fil og bump versionen i `package.j
 
 ---
 
+## v1.9.1 — 10. december 2026
+
+- Medlemmer, der har meldt en MobilePay-betaling som gennemført, får ikke nye renter på de dækkede bøder, mens en administrator behandler betalingen.
+
+---
+
 ## v1.9.0 — 8. december 2026
 
 - Medlemmer og administratorer kan se holdets bøder, bøderegler, betalingsstatus og rentegebyrer i Historik på tværs af sæsoner.
