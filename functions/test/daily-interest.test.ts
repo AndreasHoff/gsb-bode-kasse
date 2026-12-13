@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Timestamp } from "firebase-admin/firestore";
 import type { DocumentReference, Firestore } from "firebase-admin/firestore";
 import { chargeMemberInterest, getInterestPeriod } from "../src/daily-interest";
 
@@ -25,7 +26,11 @@ function fixture(opts: { existing?: boolean; excluded?: boolean; legacy?: boolea
         return { docs: opts.legacy ? [record("legacy", { seasonId: season.id, deletedAt: true })] : [] };
       }
       if (query.collection === "fines") {
-        return { docs: [record("fine-1", { amount: 50 }), record("fine-2", { amount: 5, deletedAt: true })] };
+        const createdAt = Timestamp.fromDate(new Date("2026-11-15T12:00:00Z"));
+        return { docs: [
+          record("fine-1", { amount: 50, seasonId: season.id, createdAt }),
+          record("fine-2", { amount: 5, seasonId: season.id, createdAt, deletedAt: true }),
+        ] };
       }
       if (query.collection === "payments" && query.filters[0]?.[0] === "fineId") {
         return { docs: [record("legacy-payment", { userId: "member-1", status: opts.covered === "legacy" ? "claimed" : "disputed", fineId: "fine-1" })] };

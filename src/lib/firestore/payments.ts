@@ -48,6 +48,25 @@ async function getSeasonIdFromPayment(
   throw new Error("Payment has no associated fines or interest charges");
 }
 
+async function getPaymentAmountSplit(
+  teamId: string,
+  payment: Payment,
+): Promise<{ fineAmount: number; interestAmount: number }> {
+  const [fines, interestCharges] = await Promise.all([
+    Promise.all(getFineIdsFromPayment(payment).map((id) => getFine(teamId, id))),
+    Promise.all((payment.interestChargeIds ?? []).map((id) => getInterestCharge(teamId, id))),
+  ]);
+  if (fines.some((fine) => !fine) || interestCharges.some((charge) => !charge)) {
+    throw new Error("Payment has a missing fine or interest charge");
+  }
+  const fineAmount = fines.reduce((sum, fine) => sum + (fine?.amount ?? 0), 0);
+  const interestAmount = interestCharges.reduce((sum, charge) => sum + (charge?.amount ?? 0), 0);
+  if (fineAmount + interestAmount !== payment.amount) {
+    throw new Error("Payment amount does not match its fines and interest charges");
+  }
+  return { fineAmount, interestAmount };
+}
+
 export async function getPayments(teamId: string): Promise<Payment[]> {
   const snap = await getDocs(paymentsCol(teamId));
   return snap.docs.map((d) => d.data());
@@ -168,14 +187,15 @@ export async function initiatePayment(
   batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
-  // Update balance: move from outstanding to pending
+  const { fineAmount, interestAmount } = await getPaymentAmountSplit(teamId, existing);
   await updateUserSeasonBalance(
     existing.userId,
     teamId,
     seasonId,
     {
-      outstandingBalance: -existing.amount,
+      outstandingBalance: -fineAmount,
       pendingBalance: existing.amount,
+      ...(interestAmount > 0 && { interestBalance: -interestAmount }),
     },
     "payment.initiated",
     actorId,
@@ -331,14 +351,15 @@ export async function disputePayment(
   batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
-  // Update balance: move from pending to outstanding
+  const { fineAmount, interestAmount } = await getPaymentAmountSplit(teamId, existing);
   await updateUserSeasonBalance(
     existing.userId,
     teamId,
     seasonId,
     {
       pendingBalance: -existing.amount,
-      outstandingBalance: existing.amount,
+      outstandingBalance: fineAmount,
+      ...(interestAmount > 0 && { interestBalance: interestAmount }),
     },
     "payment.disputed",
     actorId,
@@ -412,14 +433,15 @@ export async function refundPayment(
   batch.set(pRef, { ...updated, activityId: logRef.id });
   batch.set(logRef, logEntry);
 
-  // Update balance: move from approved to outstanding
+  const { fineAmount, interestAmount } = await getPaymentAmountSplit(teamId, existing);
   await updateUserSeasonBalance(
     existing.userId,
     teamId,
     seasonId,
     {
       approvedBalance: -existing.amount,
-      outstandingBalance: existing.amount,
+      outstandingBalance: fineAmount,
+      ...(interestAmount > 0 && { interestBalance: interestAmount }),
     },
     "payment.refunded",
     actorId,
@@ -479,10 +501,15 @@ export async function reconcilePayment(
   const seasonId = await getSeasonIdFromPayment(teamId, existing);
 
   // Update balance based on previous status
+  const { fineAmount, interestAmount } = await getPaymentAmountSplit(teamId, existing);
   const delta =
-    existing.status === "pending"
+    existing.status === "pending" || existing.status === "claimed"
       ? { pendingBalance: -existing.amount, approvedBalance: existing.amount }
-      : { outstandingBalance: -existing.amount, approvedBalance: existing.amount };
+      : {
+          outstandingBalance: -fineAmount,
+          ...(interestAmount > 0 && { interestBalance: -interestAmount }),
+          approvedBalance: existing.amount,
+        };
 
   await updateUserSeasonBalance(
     existing.userId,
@@ -621,14 +648,15 @@ export async function denyPayment(
   batch.set(logRef, logEntry);
   stagePaymentReviewNotification(batch, teamId, existing.userId, paymentId, logRef.id, "payment.denied", logEntry.createdAt);
 
-  // Update balance: move from pending back to outstanding
+  const { fineAmount, interestAmount } = await getPaymentAmountSplit(teamId, existing);
   await updateUserSeasonBalance(
     existing.userId,
     teamId,
     seasonId,
     {
       pendingBalance: -existing.amount,
-      outstandingBalance: existing.amount,
+      outstandingBalance: fineAmount,
+      ...(interestAmount > 0 && { interestBalance: interestAmount }),
     },
     "payment.denied",
     actorId,

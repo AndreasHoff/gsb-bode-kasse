@@ -67,6 +67,8 @@ export async function registerPayment(db: Firestore, userId: string, value: unkn
       ...interestChargeIds.map((id) => team.collection("interestCharges").doc(id)),
     );
     let total = 0;
+    let fineTotal = 0;
+    let interestTotal = 0;
     for (const [index, item] of items.entries()) {
       if (!item.exists || item.get("deletedAt")) {
         throw new HttpsError("failed-precondition", "En eller flere bøder eller rentegebyrer findes ikke længere.");
@@ -82,6 +84,8 @@ export async function registerPayment(db: Firestore, userId: string, value: unkn
         throw new HttpsError("failed-precondition", "En bøde eller et rentegebyr mangler et gyldigt beløb.");
       }
       total += itemAmount;
+      if (fine) fineTotal += itemAmount;
+      else interestTotal += itemAmount;
     }
     if (total !== amount) {
       throw new HttpsError("failed-precondition", "Beløbet matcher ikke bødernes og rentegebyrernes samlede værdi.");
@@ -116,18 +120,35 @@ export async function registerPayment(db: Firestore, userId: string, value: unkn
       metadata: { ...coverage, userId, amount }, createdAt: now,
     });
 
-    const delta = { outstandingBalance: -amount, pendingBalance: amount };
+    const delta = {
+      outstandingBalance: -fineTotal,
+      pendingBalance: amount,
+      ...(interestTotal > 0 && { interestBalance: -interestTotal }),
+    };
     const balanceRef = balance?.ref ?? team.collection("userSeasonBalances").doc();
     if (balance) {
       transaction.update(balanceRef, {
-        outstandingBalance: FieldValue.increment(-amount), pendingBalance: FieldValue.increment(amount), updatedAt: now,
+        outstandingBalance: FieldValue.increment(-fineTotal),
+        pendingBalance: FieldValue.increment(amount),
+        ...(interestTotal > 0 && { interestBalance: FieldValue.increment(-interestTotal) }),
+        updatedAt: now,
       });
     } else {
       transaction.create(balanceRef, {
-        userId, teamId, seasonId: season.id, ...delta, approvedBalance: 0, pendingCredit: 0, updatedAt: now,
+        userId,
+        teamId,
+        seasonId: season.id,
+        ...delta,
+        approvedBalance: 0,
+        pendingCredit: 0,
+        ...(interestTotal > 0 && { interestBalance: -interestTotal }),
+        updatedAt: now,
       });
     }
-    transaction.update(season.ref, { totalOutstanding: FieldValue.increment(-amount), totalPendingBalance: FieldValue.increment(amount) });
+    transaction.update(season.ref, {
+      totalOutstanding: FieldValue.increment(-fineTotal),
+      totalPendingBalance: FieldValue.increment(amount),
+    });
     transaction.create(team.collection("activityLog").doc(), {
       teamId, actorId: userId, action: "balance.updated", entityType: "userSeasonBalance", entityId: balanceRef.id,
       metadata: { userId, seasonId: season.id, delta, trigger: "payment.initiated" }, createdAt: now,

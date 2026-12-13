@@ -80,6 +80,7 @@ export interface BalanceDelta {
   outstandingBalance?: number;
   pendingBalance?: number;
   approvedBalance?: number;
+  interestBalance?: number;
 }
 
 /**
@@ -124,6 +125,7 @@ export async function updateUserSeasonBalance(
       balance.outstandingBalance + (delta.outstandingBalance ?? 0),
     pendingBalance: balance.pendingBalance + (delta.pendingBalance ?? 0),
     approvedBalance: balance.approvedBalance + (delta.approvedBalance ?? 0),
+    interestBalance: (balance.interestBalance ?? 0) + (delta.interestBalance ?? 0),
     updatedAt: new Date().toISOString(),
   };
 

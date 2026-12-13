@@ -5,7 +5,6 @@ import {
   getUsersByIds,
   getSeasonBalances,
   getClaimedPaymentCount,
-  getInterestChargesForSeason,
   getPendingInterestRunForTeam,
 } from "../../lib/firestore";
 import { formatAmount } from "../../lib/utils";
@@ -68,10 +67,9 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
   for (const membership of memberships) {
     if (membership.isActive && membership.userId) membershipByUserId.set(membership.userId, membership);
   }
-  const [users, seasonBalanceData, interestCharges] = await Promise.all([
+  const [users, seasonBalanceData] = await Promise.all([
     getUsersByIds([...membershipByUserId.keys()]),
     getSeasonBalances(teamId, season.id),
-    getInterestChargesForSeason(teamId, season.id),
   ]);
 
   // Build lookup for user balances
@@ -80,15 +78,7 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
     balanceByUserId.set(balance.userId, balance);
   }
 
-  // Build lookup for user interest charges (excluding deleted ones)
-  const interestByUserId = new Map<string, number>();
-  for (const charge of interestCharges) {
-    if (charge.deletedAt) continue;
-    const current = interestByUserId.get(charge.userId) ?? 0;
-    interestByUserId.set(charge.userId, current + charge.amount);
-  }
-
-  // Calculate team aggregates from member balances + interest charges.
+  // Calculate team aggregates from member balances.
   // Only include balances for active members so that stale balance records
   // from removed/inactive members do not inflate the totals.
   let aggIssued = 0;
@@ -97,16 +87,10 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
 
   for (const balance of seasonBalanceData) {
     if (!membershipByUserId.has(balance.userId)) continue;
-    aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance;
-    aggOwed += balance.outstandingBalance + balance.pendingBalance;
+    const unpaidInterest = balance.interestBalance ?? 0;
+    aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance + unpaidInterest;
+    aggOwed += balance.outstandingBalance + balance.pendingBalance + unpaidInterest;
     aggPaid += balance.approvedBalance;
-  }
-
-  // Add unpaid interest charges to both issued and owed (only for active members)
-  for (const [userId, interestAmount] of interestByUserId.entries()) {
-    if (!membershipByUserId.has(userId)) continue;
-    aggIssued += interestAmount;
-    aggOwed += interestAmount;
   }
 
   const stats: MemberStat[] = users.map((user) => {
@@ -116,7 +100,7 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
 
     // totalDebt = outstanding + pending (both are unpaid) + unpaid interest charges
     const baseDebt = (balance?.outstandingBalance ?? 0) + (balance?.pendingBalance ?? 0);
-    const interestDebt = interestByUserId.get(user.id) ?? 0;
+    const interestDebt = balance?.interestBalance ?? 0;
     const totalDebt = baseDebt + interestDebt;
     const paidAmount = balance?.approvedBalance ?? 0;
 

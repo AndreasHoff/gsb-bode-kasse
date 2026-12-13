@@ -46,9 +46,7 @@ async function chargeMemberInterest(db, team, seasonId, run, userId, period, app
     const activity = team.collection("activityLog").doc(`interest-${chargeId}`);
     const season = team.collection("seasons").doc(seasonId);
     const member = team.collection("members").doc(userId);
-    const fines = team.collection("fines").where("assignedTo", "array-contains", userId)
-        .where("seasonId", "==", seasonId).where("createdAt", ">=", previousMonthStart)
-        .where("createdAt", "<", currentMonthStart);
+    const fines = team.collection("fines").where("assignedTo", "array-contains", userId);
     const payments = team.collection("payments");
     return db.runTransaction(async (transaction) => {
         var _a, _b;
@@ -67,7 +65,20 @@ async function chargeMemberInterest(db, team, seasonId, run, userId, period, app
             (record.get("month") === month || record.get("month") == null)))
             return false;
         const candidates = (await transaction.get(fines)).docs
-            .filter((record) => !record.get("deletedAt") && Number(record.get("amount")) > 0)
+            .filter((record) => {
+            const createdAt = record.get("createdAt");
+            const createdAtMillis = createdAt instanceof firestore_1.Timestamp
+                ? createdAt.toMillis()
+                : createdAt instanceof Date
+                    ? createdAt.getTime()
+                    : typeof createdAt === "string"
+                        ? Date.parse(createdAt)
+                        : Number.NaN;
+            return record.get("seasonId") === seasonId && !record.get("deletedAt") &&
+                Number(record.get("amount")) > 0 &&
+                createdAtMillis >= previousMonthStart.toMillis() &&
+                createdAtMillis < currentMonthStart.toMillis();
+        })
             .map((record) => record.id);
         if (!candidates.length)
             return false;

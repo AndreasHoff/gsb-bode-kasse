@@ -19,7 +19,7 @@ vi.mock("../../lib/firestore", () => firestore);
 
 const season = { id: "season-1", name: "Sæson 26/27" } satisfies Pick<Season, "id" | "name">;
 const balance = {
-  userId: "member-1", outstandingBalance: 50, pendingBalance: 0, approvedBalance: 25,
+  userId: "member-1", outstandingBalance: 50, pendingBalance: 0, approvedBalance: 25, interestBalance: 5,
 };
 
 function renderHold(userRole: "member" | "admin" = "member") {
@@ -51,7 +51,6 @@ describe("Hold snapshot", () => {
     firestore.getMemberships.mockResolvedValue([{ userId: "member-1", role: "member", isActive: true }]);
     firestore.getSeasonBalances.mockResolvedValue([balance]);
     firestore.getPaymentsForReconciliation.mockResolvedValue([]);
-    firestore.getInterestChargesForSeason.mockResolvedValue([{ userId: "member-1", amount: 5 }]);
     firestore.getPendingInterestRunForTeam.mockResolvedValue(null);
     firestore.getClaimedPaymentCount.mockResolvedValue(0);
   });
@@ -66,7 +65,7 @@ describe("Hold snapshot", () => {
     expect(screen.getByRole("button", { name: /Spiller En/ })).toBeVisible();
     expect(firestore.getActiveSeason).toHaveBeenCalledTimes(1);
     expect(firestore.getPaymentsForReconciliation).not.toHaveBeenCalled();
-    expect(firestore.getInterestChargesForSeason).toHaveBeenCalledTimes(1);
+    expect(firestore.getInterestChargesForSeason).not.toHaveBeenCalled();
     expect(firestore.getPendingInterestRunForTeam).not.toHaveBeenCalled();
     expect(firestore.getClaimedPaymentCount).not.toHaveBeenCalled();
   });

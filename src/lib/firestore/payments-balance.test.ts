@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     paymentDocMock: vi.fn((teamId: string, paymentId: string) => ({ teamId, paymentId })),
     activityLogColMock: vi.fn((teamId: string) => ({ teamId })),
     getFine: vi.fn(),
+    getInterestCharge: vi.fn(),
     updateUserSeasonBalance: vi.fn(),
   };
 });
@@ -38,6 +39,10 @@ vi.mock("./refs", () => ({
 
 vi.mock("./fines", () => ({
   getFine: mocks.getFine,
+}));
+
+vi.mock("./interest-charges", () => ({
+  getInterestCharge: mocks.getInterestCharge,
 }));
 
 vi.mock("./balances", () => ({
@@ -282,6 +287,35 @@ describe("Payment operations with balance tracking (F024)", () => {
         "team-1",
         "season-1",
         { pendingBalance: -50, approvedBalance: 50 },
+        "payment.reconciled",
+        "admin-1",
+        mocks.mockBatch,
+      );
+    });
+
+    it("reconciles fine and interest amounts into their separate balances", async () => {
+      const combinedPayment: Payment = {
+        id: "payment-1",
+        fineIds: ["fine-1"],
+        interestChargeIds: ["interest-1"],
+        userId: "user-1",
+        amount: 55,
+        status: "unpaid",
+      };
+
+      mocks.mockGetDoc.mockResolvedValueOnce({
+        exists: () => true,
+        data: () => combinedPayment,
+      });
+      mocks.getInterestCharge.mockResolvedValueOnce({ id: "interest-1", amount: 5 });
+
+      await reconcilePayment("team-1", "payment-1", "admin-1");
+
+      expect(mocks.updateUserSeasonBalance).toHaveBeenCalledWith(
+        "user-1",
+        "team-1",
+        "season-1",
+        { outstandingBalance: -50, interestBalance: -5, approvedBalance: 55 },
         "payment.reconciled",
         "admin-1",
         mocks.mockBatch,

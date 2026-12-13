@@ -185,8 +185,12 @@ export default function MemberProfile({
   const pending = balance?.pendingBalance ?? 0;
   const approved = balance?.approvedBalance ?? 0;
 
-  // Calculate unpaid interest charges (include all interest charges in calculation)
-  const unpaidInterestTotal = loadedInterestCharges?.reduce((sum, charge) => sum + charge.amount, 0) ?? initialInterestTotal;
+  const unpaidInterestTotal = loadedInterestCharges?.reduce(
+    (sum, charge) => charge.paymentStatus === "unpaid" || charge.paymentStatus === "disputed"
+      ? sum + charge.amount
+      : sum,
+    0,
+  ) ?? initialInterestTotal;
 
   // Total outstanding includes both fines balance and unpaid interest
   const totalOutstanding = outstanding + unpaidInterestTotal;
