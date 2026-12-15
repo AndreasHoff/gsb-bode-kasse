@@ -34,16 +34,26 @@ const legacyCharge = {
   createdAt: Timestamp.fromDate(new Date("2026-12-03T00:01:00Z")),
 };
 
-function mockCharge(data: Record<string, unknown>) {
+function mockCharge(
+  data: Record<string, unknown>,
+  options: { paymentStatus?: string; balanceRef?: { id: string; path: string } } = {},
+) {
   const snapshot = {
     id: "charge-1",
     exists: () => true,
     data: () => data,
   };
-  transaction.get.mockResolvedValue({
-    ...snapshot,
-    data: () => interestChargeConverter.fromFirestore(snapshot as QueryDocumentSnapshot),
-  });
+  transaction.get
+    .mockResolvedValueOnce({
+      ...snapshot,
+      data: () => interestChargeConverter.fromFirestore(snapshot as QueryDocumentSnapshot),
+    })
+    .mockResolvedValueOnce({
+      docs: options.paymentStatus ? [{ data: () => ({ status: options.paymentStatus }) }] : [],
+    })
+    .mockResolvedValueOnce({
+      docs: options.balanceRef ? [{ ref: options.balanceRef }] : [],
+    });
 }
 
 describe("softDeleteInterestCharge", () => {
@@ -79,6 +89,36 @@ describe("softDeleteInterestCharge", () => {
     expect(transaction.set).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ metadata: { userId: "user-1", amount: 5, chargedOn: legacyCharge.chargedOn, month: "2026-11" } }),
+    );
+  });
+
+  it("decrements the unpaid interest balance when deleting an uncovered charge", async () => {
+    const balanceRef = { id: "balance-1", path: "teams/team-1/userSeasonBalances/balance-1" };
+    mockCharge(legacyCharge, { balanceRef });
+
+    await softDeleteInterestCharge("team-1", "charge-1", "admin-1");
+
+    expect(transaction.update).toHaveBeenCalledWith(
+      balanceRef,
+      expect.objectContaining({
+        interestBalance: expect.anything(),
+        updatedAt: expect.any(Timestamp),
+      }),
+    );
+  });
+
+  it("does not double-deduct a charge already covered by a payment", async () => {
+    mockCharge(legacyCharge, {
+      paymentStatus: "approved",
+      balanceRef: { id: "balance-1", path: "teams/team-1/userSeasonBalances/balance-1" },
+    });
+
+    await softDeleteInterestCharge("team-1", "charge-1", "admin-1");
+
+    expect(transaction.update).toHaveBeenCalledTimes(1);
+    expect(transaction.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "teams/team-1/interestCharges/charge-1" }),
+      { deletedAt: expect.any(Timestamp) },
     );
   });
 

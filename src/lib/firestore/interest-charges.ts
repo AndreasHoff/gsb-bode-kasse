@@ -1,6 +1,6 @@
-import { onSnapshot, getDocs, doc, writeBatch, query, where, getDoc, runTransaction, Timestamp } from "firebase/firestore";
+import { onSnapshot, getDocs, doc, writeBatch, query, where, getDoc, runTransaction, Timestamp, increment } from "firebase/firestore";
 import { db } from "../firebase";
-import { interestChargesCol, interestChargeDoc, activityLogCol } from "./refs";
+import { interestChargesCol, interestChargeDoc, activityLogCol, paymentsCol, userSeasonBalancesCol } from "./refs";
 import type { InterestCharge, ActivityLog } from "../../types/domain";
 
 /**
@@ -122,9 +122,26 @@ export async function softDeleteInterestCharge(
     const charge = snapshot.data();
     if (charge.deletedAt) return;
 
+    const [paymentSnapshot, balanceSnapshot] = await Promise.all([
+      transaction.get(query(paymentsCol(teamId), where("interestChargeIds", "array-contains", chargeId))),
+      transaction.get(query(
+        userSeasonBalancesCol(teamId),
+        where("userId", "==", charge.userId),
+        where("seasonId", "==", charge.seasonId),
+      )),
+    ]);
+    const isCoveredByPayment = paymentSnapshot.docs.some((payment) =>
+      ["pending", "claimed", "approved"].includes(payment.data().status),
+    );
+
     const deletedAt = Timestamp.now();
-    // Older scheduled charges lack a month. Update only the deletion timestamp.
     transaction.update(chargeRef, { deletedAt });
+    if (!isCoveredByPayment && balanceSnapshot.docs[0]) {
+      transaction.update(balanceSnapshot.docs[0].ref, {
+        interestBalance: increment(-charge.amount),
+        updatedAt: deletedAt,
+      });
+    }
 
     const logEntry: ActivityLog = {
       id: logRef.id,

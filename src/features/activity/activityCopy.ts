@@ -25,6 +25,8 @@ export const activityLabels: Record<ActivityAction, string> = {
   "interest.deleted": "Rentegebyr fjernet",
   "member.added": "Medlem tilføjet",
   "member.roleChanged": "Medlemsrolle ændret",
+  "member.deactivated": "Medlem gjort inaktivt",
+  "member.reactivated": "Medlem gjort aktivt",
   "member.removed": "Medlem fjernet",
   "season.created": "Sæson oprettet",
   "season.closed": "Sæson lukket",

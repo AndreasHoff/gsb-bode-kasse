@@ -8,6 +8,7 @@ import {
   getMemberships,
   getUsers,
   removeMember,
+  setMemberActive,
 } from "../../lib/firestore";
 
 interface MemberRow {
@@ -40,9 +41,11 @@ export default function MemberManagement({ teamId, actorId }: Props) {
         getMemberships(teamId),
         getUsers(),
       ]);
-      const activeMembers = memberships.filter((m) => m.isActive);
+      const manageableMembers = memberships.filter(
+        (membership) => membership.isActive || (!!membership.inactiveAt && !membership.removedAt),
+      );
       const userMap = new Map(users.map((u) => [u.id, u]));
-      const combined: MemberRow[] = activeMembers
+      const combined: MemberRow[] = manageableMembers
         .map((m) => ({ membership: m, user: userMap.get(m.userId) }))
         .filter((r): r is MemberRow => r.user !== undefined)
         .sort((a, b) => a.user.name.localeCompare(b.user.name, "da"));
@@ -93,6 +96,27 @@ export default function MemberManagement({ teamId, actorId }: Props) {
     } finally {
       setProcessingId(null);
       console.log("Finished processing role change for user:", rows.find((member) => member.membership.userId === userId)?.user.name);
+    }
+  }
+
+  async function handleActiveChange(userId: string, isActive: boolean): Promise<void> {
+    if (processingId) return;
+    if (!isActive && userId === actorId) {
+      setError("Du kan ikke gøre dig selv inaktiv.");
+      return;
+    }
+
+    setProcessingId(userId);
+    setError(null);
+    try {
+      const updated = await setMemberActive(teamId, userId, isActive, actorId);
+      setRows((prev) => prev.map((row) =>
+        row.membership.userId === userId ? { ...row, membership: updated } : row,
+      ));
+    } catch {
+      setError(isActive ? "Aktivering af medlem mislykkedes." : "Deaktivering af medlem mislykkedes.");
+    } finally {
+      setProcessingId(null);
     }
   }
 
@@ -168,6 +192,9 @@ export default function MemberManagement({ teamId, actorId }: Props) {
                     >
                       {membership.role === "admin" ? "Admin" : "Medlem"}
                     </span>
+                    {!membership.isActive && (
+                      <span className="member-management__status">Inaktiv</span>
+                    )}
                   </div>
 
                   {!isCurrentUser && (
@@ -191,6 +218,14 @@ export default function MemberManagement({ teamId, actorId }: Props) {
                           Gør til medlem
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="member-management__action-btn"
+                        disabled={isProcessing || !!processingId}
+                        onClick={() => void handleActiveChange(user.id, !membership.isActive)}
+                      >
+                        {isProcessing ? "Gemmer…" : membership.isActive ? "Gør inaktiv" : "Gør aktiv"}
+                      </button>
                       <button
                         type="button"
                         className="member-management__action-btn member-management__action-btn--danger"

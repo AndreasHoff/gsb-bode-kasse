@@ -146,7 +146,9 @@ function WelcomeAuth({
           </div>
 
           {(localError || errorMessage) && (
-            <p className="status-error mt-3">{localError ?? errorMessage}</p>
+            <p className="status-error mt-3" role="alert" aria-live="polite">
+              {localError ?? errorMessage}
+            </p>
           )}
 
           <button

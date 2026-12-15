@@ -31,6 +31,8 @@ export interface Membership {
   role: Role;
   joinedAt: string;
   isActive: boolean;
+  inactiveAt?: string;
+  removedAt?: string;
 }
 
 export interface Season {

@@ -9,6 +9,8 @@ import {
   query,
   where,
   deleteDoc,
+  deleteField,
+  serverTimestamp,
 } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { membersCol, memberDoc, activityLogCol, finesCol, userDoc, userSeasonBalancesCol } from "./refs";
@@ -178,6 +180,54 @@ export async function backfillTeamMembershipsForAllUsers(
   return { created, existing };
 }
 
+export async function setMemberActive(
+  teamId: string,
+  userId: string,
+  isActive: boolean,
+  actorId: string,
+): Promise<Membership> {
+  if (!isActive && userId === actorId) {
+    throw new Error("Du kan ikke gøre dig selv inaktiv.");
+  }
+
+  const memberRef = memberDoc(teamId, userId);
+  const logRef = doc(activityLogCol(teamId));
+  const now = new Date().toISOString();
+
+  return runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(memberRef);
+    if (!snapshot.exists()) throw new Error(`Membership not found for user ${userId}`);
+    const existing = snapshot.data();
+    if (existing.removedAt) throw new Error("Medlemmet er fjernet og skal oprettes på ny.");
+    if (existing.isActive === isActive) return existing;
+    if (isActive && !existing.inactiveAt) {
+      throw new Error("Kun inaktive medlemmer kan genaktiveres.");
+    }
+
+    const action = isActive ? "member.reactivated" : "member.deactivated";
+    transaction.update(memberRef, {
+      isActive,
+      inactiveAt: isActive ? deleteField() : serverTimestamp(),
+    });
+    transaction.set(logRef, {
+      id: logRef.id,
+      teamId,
+      actorId,
+      action,
+      entityType: "membership",
+      entityId: userId,
+      metadata: { userId, previousIsActive: existing.isActive, isActive },
+      createdAt: now,
+    } satisfies ActivityLog);
+
+    return {
+      ...existing,
+      isActive,
+      inactiveAt: isActive ? undefined : now,
+    };
+  });
+}
+
 /**
  * Deactivates a membership and soft-deletes all fines assigned to that user.
  * Resets all pending tournament credits to 0 (F031).
@@ -197,7 +247,12 @@ export async function removeMember(
 
   // Deactivate membership + write member.removed log
   const memberBatch = writeBatch(db);
-  memberBatch.set(memberRef, { ...existing, isActive: false });
+  memberBatch.set(memberRef, {
+    ...existing,
+    isActive: false,
+    inactiveAt: existing.inactiveAt,
+    removedAt: new Date().toISOString(),
+  });
 
   const logColRef = activityLogCol(teamId);
   const removedLogRef = doc(logColRef);

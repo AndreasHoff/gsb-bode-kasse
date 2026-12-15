@@ -119,7 +119,6 @@ function App() {
         return;
       }
 
-      setAuthError(null);
       setViewingMember(null);
       setActiveSeasonId("");
 
@@ -135,6 +134,7 @@ function App() {
       }
 
       setStatus("checking");
+      setAuthError(null);
 
       try {
         const resolvedName =

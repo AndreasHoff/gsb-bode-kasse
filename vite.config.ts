@@ -9,7 +9,7 @@ export default defineConfig({
   base: process.env.GITHUB_ACTIONS && repoName ? `/${repoName}/` : '/',
   plugins: [react()],
   server: {
-    port: 3000,
+    port: 3001,
   },
   test: {
     exclude: [...configDefaults.exclude, "tests/f033-visual-test.spec.ts"],

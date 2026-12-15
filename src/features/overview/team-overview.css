@@ -150,6 +150,12 @@
 	text-overflow: ellipsis;
 }
 
+.badge--inactive {
+	margin-left: 0.35rem;
+	background: color-mix(in srgb, var(--color-text-muted) 12%, transparent);
+	color: var(--color-text-muted);
+}
+
 .team-member-info__role {
 	font-size: 0.7rem;
 	color: var(--color-text-muted);

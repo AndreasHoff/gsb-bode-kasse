@@ -43,6 +43,7 @@ type MemberStat = {
   paidAmount: number;
   totalIssued: number;
   role: MemberRole;
+  isActive: boolean;
   hasPending: boolean;
 };
 
@@ -63,12 +64,17 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
     return { season: null, memberStats: [], totalIssued: 0, totalOwed: 0, totalPaid: 0 };
   }
 
-  const membershipByUserId = new Map<string, Membership>();
+  const visibleMembershipByUserId = new Map<string, Membership>();
+  const financialMembershipIds = new Set<string>();
   for (const membership of memberships) {
-    if (membership.isActive && membership.userId) membershipByUserId.set(membership.userId, membership);
+    if (!membership.userId || membership.removedAt) continue;
+    if (membership.isActive || membership.inactiveAt) {
+      visibleMembershipByUserId.set(membership.userId, membership);
+      financialMembershipIds.add(membership.userId);
+    }
   }
   const [users, seasonBalanceData] = await Promise.all([
-    getUsersByIds([...membershipByUserId.keys()]),
+    getUsersByIds([...visibleMembershipByUserId.keys()]),
     getSeasonBalances(teamId, season.id),
   ]);
 
@@ -78,15 +84,13 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
     balanceByUserId.set(balance.userId, balance);
   }
 
-  // Calculate team aggregates from member balances.
-  // Only include balances for active members so that stale balance records
-  // from removed/inactive members do not inflate the totals.
+  // Paused members retain their financial history, while removed members do not.
   let aggIssued = 0;
   let aggOwed = 0;
   let aggPaid = 0;
 
   for (const balance of seasonBalanceData) {
-    if (!membershipByUserId.has(balance.userId)) continue;
+    if (!financialMembershipIds.has(balance.userId)) continue;
     const unpaidInterest = balance.interestBalance ?? 0;
     aggIssued += balance.outstandingBalance + balance.pendingBalance + balance.approvedBalance + unpaidInterest;
     aggOwed += balance.outstandingBalance + balance.pendingBalance + unpaidInterest;
@@ -95,7 +99,7 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
 
   const stats: MemberStat[] = users.map((user) => {
     const balance = balanceByUserId.get(user.id);
-    const membership = membershipByUserId.get(user.id);
+    const membership = visibleMembershipByUserId.get(user.id);
     const role: MemberRole = membership?.role === "admin" ? "admin" : "member";
 
     // totalDebt = outstanding + pending (both are unpaid) + unpaid interest charges
@@ -115,6 +119,7 @@ async function getHoldSnapshot(teamId: string): Promise<HoldSnapshot> {
       paidAmount,
       totalIssued,
       role,
+      isActive: membership?.isActive ?? false,
       hasPending: (balance?.pendingBalance ?? 0) > 0,
     };
   });
@@ -220,7 +225,9 @@ export default function TeamOverview({
   );
 
   const topIssuedMembers = useMemo(
-    () => [...(snapshot?.memberStats ?? [])].sort((a, b) => b.totalIssued - a.totalIssued),
+    () => [...(snapshot?.memberStats ?? [])]
+      .filter((member) => member.isActive)
+      .sort((a, b) => b.totalIssued - a.totalIssued),
     [snapshot],
   );
 
@@ -411,6 +418,7 @@ export default function TeamOverview({
                         <div className="team-member-info">
                           <p className="team-member-info__name">
                             {item.user.name}
+                            {!item.isActive && <span className="badge badge--inactive">Inaktiv</span>}
                             {item.hasPending && <span className="badge badge--pending">Afventer</span>}
                           </p>
                           <p className="team-member-info__role">{roleLabel}</p>

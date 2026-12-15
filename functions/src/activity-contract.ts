@@ -21,6 +21,8 @@ export const activityCategories = {
   "interest.deleted": "interest",
   "member.added": "member",
   "member.roleChanged": "member",
+  "member.deactivated": "member",
+  "member.reactivated": "member",
   "member.removed": "member",
   "season.created": "season",
   "season.closed": "season",

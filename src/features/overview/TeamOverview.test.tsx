@@ -141,26 +141,38 @@ describe("Hold snapshot", () => {
     expect(onSeasonChange).toHaveBeenCalledWith("season-2");
   });
 
-  it("excludes stale balances from inactive members when computing Skyldigt", async () => {
-    // A removed member may still have a non-zero UserSeasonBalance in the database
-    // because removeMember() previously did not zero it out. The aggregate totals
-    // must only reflect active members regardless.
+  it("keeps paused-member balances but excludes removed members from team totals", async () => {
     firestore.getMemberships.mockResolvedValue([
       { userId: "active-1", role: "member", isActive: true },
-      { userId: "removed-1", role: "member", isActive: false },
+      {
+        userId: "inactive-1",
+        role: "member",
+        isActive: false,
+        inactiveAt: "2026-12-15T10:00:00.000Z",
+      },
+      {
+        userId: "removed-1",
+        role: "member",
+        isActive: false,
+        removedAt: "2026-12-14T10:00:00.000Z",
+      },
     ]);
     firestore.getSeasonBalances.mockResolvedValue([
       { userId: "active-1", outstandingBalance: 100, pendingBalance: 0, approvedBalance: 0 },
-      // Stale balance left behind by removeMember bug
-      { userId: "removed-1", outstandingBalance: 200, pendingBalance: 0, approvedBalance: 0 },
+      { userId: "inactive-1", outstandingBalance: 50, pendingBalance: 0, approvedBalance: 665, interestBalance: 75 },
+      { userId: "removed-1", outstandingBalance: 200, pendingBalance: 0, approvedBalance: 500 },
     ]);
-    firestore.getUsersByIds.mockResolvedValue([{ id: "active-1", name: "Aktiv Spiller" }]);
-    firestore.getInterestChargesForSeason.mockResolvedValue([]);
+    firestore.getUsersByIds.mockResolvedValue([
+      { id: "active-1", name: "Aktiv Spiller" },
+      { id: "inactive-1", name: "Inaktiv Spiller" },
+    ]);
 
     renderHold();
     await screen.findByRole("button", { name: /Aktiv Spiller/ });
 
-    const skyldigt = screen.getByText("Skyldigt").closest(".team-stat-card");
-    expect(skyldigt).toHaveTextContent("100 kr");
+    expect(screen.getByText("Skyldigt").closest(".team-stat-card")).toHaveTextContent("225 kr");
+    expect(screen.getByText("Indbetalt").closest(".team-stat-card")).toHaveTextContent("665 kr");
+    expect(screen.getByRole("button", { name: /Inaktiv Spiller Inaktiv/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Fjernet Spiller/ })).not.toBeInTheDocument();
   });
 });

@@ -143,8 +143,21 @@ button.admin-settings__tab:focus {
   color: var(--color-text-muted);
 }
 
+.member-management__status {
+  display: inline-block;
+  margin: 0.2rem 0 0 0.35rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-warning, #d97706) 14%, transparent);
+  color: var(--color-warning, #d97706);
+}
+
 .member-management__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.4rem;
   flex-shrink: 0;
 }

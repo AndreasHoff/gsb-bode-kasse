@@ -57,9 +57,13 @@ Join entity between User and Team.
 | role         | Role     | User's role within the team                |
 | joinedAt     | datetime | When the user joined the team              |
 | isActive     | boolean  | Whether membership is active               |
+| inactiveAt   | datetime?| When a reversible inactivity pause began   |
+| removedAt    | datetime?| When membership was destructively removed  |
 
 **Business Rules:**
 - A user can only have one active membership per team
+- Temporarily inactive memberships preserve fines, interest, payments, and balances
+- Memberships with `removedAt` cannot be reactivated through member management
 - Member name is **NOT stored** — always fetch from User.name
 - TeamId is derived from the collection path `teams/{teamId}/members/{userId}` for normalization
 - Role must be one of: Member, Admin
@@ -228,7 +232,7 @@ Immutable audit trail of all significant actions.
 
 **Action types:**
 - `fine.assigned`, `fine.deleted`, `payment.initiated`, `payment.approved`, `payment.disputed`, `payment.refunded`, `payment.reconciled`
-- `member.added`, `member.removed`, `member.roleChanged`
+- `member.added`, `member.deactivated`, `member.reactivated`, `member.removed`, `member.roleChanged`
 - `season.created`, `season.closed`
 - `rule.created`, `rule.deactivated`
 - `rule.proposal_created` (F026 — member submits proposal)

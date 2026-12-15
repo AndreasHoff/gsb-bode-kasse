@@ -77,6 +77,8 @@ interface MembershipDoc extends DocumentData {
   role: Role;
   joinedAt: Timestamp;
   isActive: boolean;
+  inactiveAt?: Timestamp;
+  removedAt?: Timestamp;
 }
 
 interface SeasonDoc extends DocumentData {
@@ -228,6 +230,8 @@ export const membershipConverter: FirestoreDataConverter<Membership, MembershipD
       role: m.role,
       joinedAt: Timestamp.fromDate(new Date(m.joinedAt)),
       isActive: m.isActive,
+      ...(m.inactiveAt !== undefined && { inactiveAt: Timestamp.fromDate(new Date(m.inactiveAt)) }),
+      ...(m.removedAt !== undefined && { removedAt: Timestamp.fromDate(new Date(m.removedAt)) }),
     };
   },
   fromFirestore(snapshot: QueryDocumentSnapshot<MembershipDoc>): Membership {
@@ -271,6 +275,8 @@ export const membershipConverter: FirestoreDataConverter<Membership, MembershipD
       role: role as "member" | "admin",
       joinedAt: toIso(d.joinedAt as Timestamp),
       isActive: typeof d.isActive === "boolean" ? d.isActive : true,
+      inactiveAt: toIsoOpt(d.inactiveAt as Timestamp | undefined),
+      removedAt: toIsoOpt(d.removedAt as Timestamp | undefined),
     };
   },
 };

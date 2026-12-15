@@ -13,6 +13,7 @@ export {
   backfillTeamMembershipsForAllUsers,
   upsertMembership,
   joinDefaultTeam,
+  setMemberActive,
   removeMember,
 } from "./members";
 
