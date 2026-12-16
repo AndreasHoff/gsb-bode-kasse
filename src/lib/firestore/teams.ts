@@ -1,4 +1,4 @@
-import { getDoc, getDocs, deleteField, doc, runTransaction, setDoc } from "firebase/firestore";
+import { getDoc, getDocFromServer, onSnapshot, updateDoc, getDocs, deleteField, doc, runTransaction, setDoc } from "firebase/firestore";
 import { activityLogCol, teamDoc, teamsCol } from "./refs";
 import { db } from "../firebase";
 import type { ActivityLog, Team } from "../../types/domain";
@@ -6,6 +6,31 @@ import type { ActivityLog, Team } from "../../types/domain";
 export async function getTeam(teamId: string): Promise<Team | null> {
   const snap = await getDoc(teamDoc(teamId));
   return snap.exists() ? snap.data() : null;
+}
+
+export async function getDecemberFineEnabled(teamId: string): Promise<boolean> {
+  const snapshot = await getDocFromServer(teamDoc(teamId));
+  if (!snapshot.exists()) throw new Error("Holdet kunne ikke findes.");
+  return snapshot.data().decemberFineEnabled === true;
+}
+
+export function subscribeToDecemberFineEnabled(
+  teamId: string,
+  onChange: (enabled: boolean) => void,
+  onError: (error: Error) => void,
+): () => void {
+  return onSnapshot(teamDoc(teamId), { includeMetadataChanges: true }, (snapshot) => {
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+    if (!snapshot.exists()) {
+      onError(new Error("Holdet kunne ikke findes."));
+      return;
+    }
+    onChange(snapshot.data().decemberFineEnabled === true);
+  }, onError);
+}
+
+export async function setDecemberFineEnabled(teamId: string, enabled: boolean): Promise<void> {
+  await updateDoc(teamDoc(teamId), { decemberFineEnabled: enabled });
 }
 
 export async function createTeam(data: Omit<Team, "id">): Promise<Team> {

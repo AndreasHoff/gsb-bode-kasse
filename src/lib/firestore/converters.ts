@@ -67,6 +67,7 @@ interface TeamDoc extends DocumentData {
   logoUrl?: string;
   mobilePayRecipient?: string; // Legacy field, deprecated
   mobilePayBoxUrl?: string;
+  decemberFineEnabled?: boolean;
   createdAt: Timestamp;
 }
 
@@ -201,6 +202,7 @@ export const teamConverter: FirestoreDataConverter<Team, TeamDoc> = {
     const team = modelObject as Team;
     return {
       name: team.name,
+      ...(team.decemberFineEnabled !== undefined && { decemberFineEnabled: team.decemberFineEnabled }),
       slug: team.slug,
       ...(team.logoUrl !== undefined && { logoUrl: team.logoUrl }),
       ...(team.mobilePayBoxUrl !== undefined && {
@@ -216,6 +218,7 @@ export const teamConverter: FirestoreDataConverter<Team, TeamDoc> = {
       name: d.name,
       slug: d.slug,
       logoUrl: d.logoUrl,
+      decemberFineEnabled: d.decemberFineEnabled === true,
       mobilePayBoxUrl: d.mobilePayBoxUrl ?? d.mobilePayRecipient, // Fallback for backward compatibility
       createdAt: toIso(d.createdAt),
     };

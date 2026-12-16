@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     mockBatch,
     mockDoc: vi.fn(() => ({ id: `mock-${Math.random()}` })),
     mockGetDoc: vi.fn(),
+    getDecemberFineEnabled: vi.fn().mockResolvedValue(false),
     getOrCreateUserSeasonBalance: vi.fn(),
     updateUserSeasonBalance: vi.fn(),
     applySeasonDeltas: vi.fn(),
@@ -46,7 +47,10 @@ vi.mock("./refs", () => ({
   fineDoc: mocks.fineDocMock,
   paymentsCol: mocks.paymentsColMock,
   activityLogCol: mocks.activityLogColMock,
+  userSeasonBalanceDoc: (teamId: string, balanceId: string) => ({ teamId, balanceId }),
 }));
+
+vi.mock("./teams", () => ({ getDecemberFineEnabled: mocks.getDecemberFineEnabled }));
 
 vi.mock("./seasons", () => ({
   getActiveSeason: mocks.getActiveSeasonMock,
@@ -285,6 +289,31 @@ describe("assignFineWithPayment", () => {
     // 4 ops per user × 3 users = 12 batch.set calls
     expect(mocks.mockBatch.set).toHaveBeenCalledTimes(12);
     expect(mocks.updateUserSeasonBalance).toHaveBeenCalledTimes(3);
+  });
+
+  it("doubles each new fine before credit is applied", async () => {
+    mocks.getDecemberFineEnabled.mockResolvedValueOnce(true);
+    mocks.getOrCreateUserSeasonBalance.mockImplementation(async (userId, teamId, seasonId) => ({
+      id: `balance-${userId}`, userId, teamId, seasonId,
+      outstandingBalance: 0, pendingBalance: 0, approvedBalance: 0, pendingCredit: 20,
+    }));
+
+    const result = await assignFineWithPayment(
+      { ...baseFineData, assignedTo: ["user-1", "user-2"] },
+      "admin-1",
+    );
+
+    expect(result.fines.map((fine) => fine.amount)).toEqual([80, 80]);
+    expect(result.payments.map((payment) => payment.amount)).toEqual([80, 80]);
+  });
+
+  it("asks the admin to reconfirm if the displayed price no longer applies", async () => {
+    mocks.getDecemberFineEnabled.mockResolvedValueOnce(true);
+
+    await expect(
+      assignFineWithPayment(baseFineData, "admin-1", undefined, undefined, false),
+    ).rejects.toThrow("Decemberreglen er ændret");
+    expect(mocks.mockWriteBatch).not.toHaveBeenCalled();
   });
 
   it("throws when there is no active season matching the fine's seasonId", async () => {

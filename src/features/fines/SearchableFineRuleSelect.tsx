@@ -7,6 +7,7 @@ interface SearchableFineRuleSelectProps {
   selectedRuleId: string;
   onChange: (ruleId: string) => void;
   disabled?: boolean;
+  amountMultiplier?: number;
 }
 
 // Normalize string for case-insensitive, Danish-character-aware search
@@ -28,6 +29,7 @@ export default function SearchableFineRuleSelect({
   selectedRuleId,
   onChange,
   disabled = false,
+  amountMultiplier = 1,
 }: SearchableFineRuleSelectProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [isOpen, setIsOpen] = useState(false);
@@ -162,7 +164,7 @@ export default function SearchableFineRuleSelect({
                 </span>
               )}
               <span>
-                {selectedRule.title} ({formatAmount(selectedRule.amount)})
+                {selectedRule.title} ({formatAmount(selectedRule.amount * amountMultiplier)})
               </span>
             </>
           ) : (
@@ -233,7 +235,7 @@ export default function SearchableFineRuleSelect({
                     )}
                   </span>
                   <span className="searchable-fine-rule-item__amount">
-                    {formatAmount(rule.amount)}
+                    {formatAmount(rule.amount * amountMultiplier)}
                   </span>
                 </button>
               ))}

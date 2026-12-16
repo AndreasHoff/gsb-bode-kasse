@@ -8,6 +8,7 @@
 //   4. assignFineWithPayment server-side guard in fines.ts (currently commented out)
 //   5. Remove "dev-no-season" placeholder seasonId
 import { doc } from "firebase/firestore";
+import { setDecemberFineEnabled, subscribeToDecemberFineEnabled } from "../../lib/firestore/teams";
 import { finesCol } from "../../lib/firestore/refs";
 import { useEffect, useMemo, useState } from "react";
 import type { FineRule, Membership, Role, Season, User } from "../../types/domain";
@@ -63,7 +64,32 @@ export default function AssignFine({
   const [repeatFine, setRepeatFine] = useState(false);
   const [quantity, setQuantity] = useState(1);
 
+  const [decemberFineEnabled, setDecemberFineStatus] = useState<boolean | null>(null);
+  const [savingDecemberRule, setSavingDecemberRule] = useState(false);
+  const [decemberRuleError, setDecemberRuleError] = useState<string | null>(null);
   const hasPermission = canAssignFines(actorRole);
+  const fineMultiplier = decemberFineEnabled ? 2 : 1;
+  const assignmentDisabled = submitting || savingDecemberRule || decemberFineEnabled === null;
+
+  useEffect(() => {
+    if (!hasPermission || !teamId) return;
+    return subscribeToDecemberFineEnabled(teamId, setDecemberFineStatus, () => {
+      setDecemberFineStatus(null);
+      setDecemberRuleError("Kunne ikke hente decemberreglen.");
+    });
+  }, [hasPermission, teamId]);
+
+  async function handleDecemberRuleToggle(enabled: boolean): Promise<void> {
+    setSavingDecemberRule(true);
+    setDecemberRuleError(null);
+    try {
+      await setDecemberFineEnabled(teamId, enabled);
+    } catch {
+      setDecemberRuleError("Kunne ikke gemme decemberreglen. Prøv igen.");
+    } finally {
+      setSavingDecemberRule(false);
+    }
+  }
 
   useEffect(() => {
     let isActive = true;
@@ -184,6 +210,8 @@ export default function AssignFine({
       return;
     }
 
+    if (assignmentDisabled || decemberFineEnabled === null) return;
+
     if (!teamId || !actorId || !selectedRule || !activeSeason) {
       if (!activeSeason) {
         setError("Ingen aktiv sæson. Opret eller aktiver en sæson først.");
@@ -267,6 +295,7 @@ export default function AssignFine({
           setAssignProgress({ completed, total });
         },
         operationId,
+        decemberFineEnabled,
       );
       window.sessionStorage.removeItem(operationKey);
 
@@ -316,10 +345,36 @@ export default function AssignFine({
     );
   }
 
+  const decemberRuleControl = (
+    <div className="app-card mb-4 p-3">
+      <label className="form-label flex items-center gap-2">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={decemberFineEnabled === true}
+          disabled={assignmentDisabled}
+          onChange={(event) => void handleDecemberRuleToggle(event.target.checked)}
+        />
+        Decemberregel
+      </label>
+      <p className="text-sm" role="status">
+        {savingDecemberRule
+          ? "Gemmer…"
+          : decemberFineEnabled === null
+            ? (decemberRuleError ? "" : "Henter decemberreglen…")
+            : decemberFineEnabled
+              ? "Aktiv · Dobbelt pris på nye bøder"
+              : "Inaktiv · Normal pris på nye bøder"}
+      </p>
+      {decemberRuleError && <p className="status-error" role="alert">{decemberRuleError}</p>}
+    </div>
+  );
+
   if (!activeSeason) {
     return (
       <div className="assign-fine">
         <h1 className="app-title">Giv bøde</h1>
+        {decemberRuleControl}
         <div className="empty-state mt-4">
           <span className="empty-state__emoji">📅</span>
           <p className="section-heading mb-2">Ingen aktiv sæson</p>
@@ -333,6 +388,7 @@ export default function AssignFine({
     return (
       <div className="assign-fine">
         <h1 className="app-title">Giv bøde</h1>
+        {decemberRuleControl}
         <div className="empty-state mt-4">
           <span className="empty-state__emoji">📋</span>
           <p className="section-heading mb-2">Ingen aktive bødetyper</p>
@@ -346,6 +402,7 @@ export default function AssignFine({
     return (
       <div className="assign-fine">
         <h1 className="app-title">Giv bøde</h1>
+        {decemberRuleControl}
         <div className="empty-state mt-4">
           <span className="empty-state__emoji">👥</span>
           <p className="section-heading mb-2">Ingen aktive medlemmer</p>
@@ -359,6 +416,8 @@ export default function AssignFine({
     <div className="assign-fine">
       <h1 className="app-title">Giv bøde</h1>
       <p className="app-subtitle mb-4">Tildel en bøde til én eller flere spillere</p>
+
+      {decemberRuleControl}
 
       {successMessage && (
         <div className="assign-fine-success">
@@ -398,6 +457,7 @@ export default function AssignFine({
           </label>
           <SearchableFineRuleSelect
             rules={rules}
+            amountMultiplier={fineMultiplier}
             selectedRuleId={selectedRuleId}
             onChange={setSelectedRuleId}
             disabled={submitting}
@@ -536,9 +596,9 @@ export default function AssignFine({
           <div className="assign-fine-summary__row">
             <span className="assign-fine-summary__label">Total:</span>
             <span className="assign-fine-summary__value">
-              {selectedRule
+              {selectedRule && decemberFineEnabled !== null
                 ? formatAmount(
-                    selectedRule.amount *
+                    selectedRule.amount * fineMultiplier *
                       selectedTargets.length *
                       (mode === "single" && repeatFine ? quantity : 1),
                   )
@@ -556,7 +616,7 @@ export default function AssignFine({
             <button
               type="button"
               className="btn-secondary mt-3 w-full"
-              disabled={submitting}
+              disabled={assignmentDisabled}
               onClick={(event) => {
                 void handleSubmit(event as unknown as React.FormEvent<HTMLFormElement>, {
                   overrideDuplicates: true,
@@ -578,7 +638,7 @@ export default function AssignFine({
 
         {error && <p className="status-error">{error}</p>}
 
-        <button type="submit" className="btn-primary assign-fine-submit" disabled={submitting}>
+        <button type="submit" className="btn-primary assign-fine-submit" disabled={assignmentDisabled}>
           {submitting
             ? "Tildeler..."
             : selectedTargets.length === 1

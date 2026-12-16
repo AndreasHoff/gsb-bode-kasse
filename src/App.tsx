@@ -535,6 +535,7 @@ function App() {
             {/* Assign Fine mode */}
             {assignFineMode === "assign" && (
               <AssignFine
+                key={teamId}
                 teamId={teamId}
                 actorId={userId}
                 actorRole={userRole}

@@ -2,6 +2,7 @@ import { onSnapshot, getDocs, getDoc, doc, writeBatch, query, where } from "fire
 import { db } from "../firebase";
 import { finesCol, fineDoc, activityLogCol, paymentsCol, userSeasonBalanceDoc } from "./refs";
 import type { Fine, ActivityLog, Payment } from "../../types/domain";
+import { getDecemberFineEnabled } from "./teams";
 import { getActiveSeason } from "./seasons";
 import { updateUserSeasonBalance, applySeasonDeltas, type SeasonDeltaAccumulator, type BalanceDelta, getOrCreateUserSeasonBalance } from "./balances";
 import { calculatePendingCreditApplication } from "./credits";
@@ -56,6 +57,7 @@ export async function assignFine(
     throw new Error("Bøden skal tildeles i en aktiv sæson");
   }
 
+  const amount = data.amount * (await getDecemberFineEnabled(data.teamId) ? 2 : 1);
   const batch = writeBatch(db);
 
   const colRef = finesCol(data.teamId);
@@ -63,6 +65,7 @@ export async function assignFine(
   const fine: Fine = {
     id: fineRef.id,
     ...data,
+    amount,
     createdAt: new Date().toISOString(),
   };
   batch.set(fineRef, fine);
@@ -78,7 +81,7 @@ export async function assignFine(
     entityId: fineRef.id,
     metadata: {
       title: data.title,
-      amount: data.amount,
+      amount,
       assignedTo: data.assignedTo,
       seasonId: data.seasonId,
     },
@@ -101,6 +104,7 @@ export async function assignFineWithPayment(
   actorId: string,
   onProgress?: (completed: number, total: number) => void,
   operationId?: string,
+  expectedDecemberFineEnabled?: boolean,
 ): Promise<{ fines: Fine[]; payments: Payment[] }> {
   const activeSeason = await getActiveSeason(data.teamId);
   if (!activeSeason || activeSeason.id !== data.seasonId) {
@@ -112,6 +116,11 @@ export async function assignFineWithPayment(
     throw new Error("Bøden mangler modtager");
   }
 
+  const decemberFineEnabled = await getDecemberFineEnabled(data.teamId);
+  if (expectedDecemberFineEnabled !== undefined && decemberFineEnabled !== expectedDecemberFineEnabled) {
+    throw new Error("Decemberreglen er ændret. Tjek det nye beløb og prøv igen.");
+  }
+  const amount = data.amount * (decemberFineEnabled ? 2 : 1);
   const total = targetUserIds.length;
   const MAX_OPS_PER_BATCH = 450;
   const OPS_PER_FINE = 10; // fine + payment + payment log + fine log + balance + season + balance log + season delta application + balance update + credit log
@@ -167,7 +176,7 @@ export async function assignFineWithPayment(
       // Calculate credit application
       const creditApplication = calculatePendingCreditApplication(
         pendingCredit,
-        data.amount,
+        amount,
       );
 
       // Create fine with potentially reduced amount
@@ -252,7 +261,7 @@ export async function assignFineWithPayment(
           metadata: {
             userId: targetUserId,
             creditApplied: creditApplication.appliedCredit,
-            originalFineAmount: data.amount,
+            originalFineAmount: amount,
             newFineAmount: creditApplication.newFineAmount,
           },
           createdAt,

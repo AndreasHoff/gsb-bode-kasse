@@ -21,6 +21,7 @@ export interface Team {
   slug: string;
   logoUrl?: string;
   mobilePayBoxUrl?: string;
+  decemberFineEnabled?: boolean;
   createdAt: string;
 }
 
